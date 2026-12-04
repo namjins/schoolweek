@@ -5,6 +5,7 @@ services:
     init: true
     environment:
       SCHOOLWEEK_CANVAS_URL: ${SCHOOLWEEK_CANVAS_URL:-https://canvas.instructure.com}
+      SCHOOLWEEK_TIMEZONE: ${SCHOOLWEEK_TIMEZONE:-America/Denver}
     read_only: true
     cap_drop:
       - ALL
@@ -12,7 +13,7 @@ services:
       - no-new-privileges:true
     ports:
       - "127.0.0.1:${SCHOOLWEEK_PORT:-8765}:8765"
-      - "${SCHOOLWEEK_LAN_IP:?Set SCHOOLWEEK_LAN_IP to this Mac’s local network address}:${SCHOOLWEEK_PORT:-8765}:8765"
+      - "${SCHOOLWEEK_LAN_IP:?Set SCHOOLWEEK_LAN_IP to this computer’s local network address}:${SCHOOLWEEK_PORT:-8765}:8765"
     volumes:
       - dashboard_cache:/data
     secrets:

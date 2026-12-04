@@ -1,5 +1,5 @@
 const $ = s => document.querySelector(s);
-let data = null, sample = false, selectedStudent = null, activeFilter = 'all', selectedPeriod = 'current', showOlder = false, managed = false, canvasOrigin = 'https://canvas.instructure.com';
+let data = null, sample = false, selectedStudent = null, selectedCourse = '', activeFilter = 'all', selectedPeriod = 'current', showOlder = false, managed = false, canvasOrigin = 'https://canvas.instructure.com';
 const selectedAssignments = new Map();
 let hiddenByStudent = {}, parentConfigured = false, hiddenAvailable = false, hiddenVersion = 0, pendingHide = null;
 const hiddenKeys = () => new Set(hiddenByStudent[selectedStudent] || []);
@@ -12,6 +12,7 @@ const upcomingStatus = d => {
 const dateText = d => d ? new Date(d).toLocaleString(undefined, {month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}) : 'No due date';
 const hasZeroScore = a => typeof a.score === 'number' && Number.isFinite(a.score) && a.score === 0;
 const hasLowScore = a => typeof a.score === 'number' && Number.isFinite(a.score) && a.score !== 0 && typeof a.points_possible === 'number' && Number.isFinite(a.points_possible) && a.points_possible > 0 && a.score / a.points_possible < 0.85;
+const visibleFlags = a => ({zero: !a.missing && hasZeroScore(a), low: hasLowScore(a), late: !!a.late && !(a.missing && hasZeroScore(a))});
 function category(a) {
   const submitted = !!a.submitted_at || ['submitted','graded','pending_review'].includes(a.state);
   const types = Array.isArray(a.submission_types) ? a.submission_types : [];
@@ -79,7 +80,7 @@ function render(){
     $('#noStudents').hidden=!!data.children.length;
     $('#pickerRefresh').hidden=sample;
     $('#studentChoices').innerHTML=data.children.map((child,index)=>`<button class="student-choice" data-index="${index}"><span class="avatar">${escapeHTML(child.name.slice(0,1).toUpperCase())}</span><span><strong>${escapeHTML(child.name)}</strong><small>View assignments</small></span></button>`).join('');
-    document.querySelectorAll('.student-choice').forEach(button=>button.onclick=()=>{const child=data.children[Number(button.dataset.index)];selectedStudent=String(child.id ?? child.name);selectedAssignments.clear();selectedPeriod='current';showOlder=false;activeFilter='all';$('#searchAssignments').value='';render()});
+    document.querySelectorAll('.student-choice').forEach(button=>button.onclick=()=>{const child=data.children[Number(button.dataset.index)];selectedStudent=String(child.id ?? child.name);selectedAssignments.clear();selectedCourse='';selectedPeriod='current';showOlder=false;activeFilter='all';$('#searchAssignments').value='';render()});
     return;
   }
   $('#connection').textContent=sample?'●  Sample data':'●  Connected to Canvas'; $('#connection').classList.toggle('live',!sample);
@@ -93,11 +94,11 @@ function render(){
   const visibleCourses=allCourses.filter(course=>showOlder || !olderIds.has(String(course.id)));
   const visibleChild={...selected,courses:visibleCourses,assignments:selected.assignments.filter(a=>showOlder || !olderIds.has(String(a.course_id || a.course)))};
   $('#showOlder').checked=showOlder;
-  $('#olderCourseNote').textContent=olderIds.size ? `${olderIds.size} likely older course${olderIds.size===1?'':'s'} ${showOlder?'shown':'hidden'} (based on dates).` : 'No older courses identified from available dates.';
+  $('#olderCourseNote').textContent=olderIds.size ? `${olderIds.size} likely older course${olderIds.size===1?'':'s'} ${showOlder?'shown':'hidden'} (based on dates).` : '';
   configurePeriods(visibleChild);
   const hidden = hiddenKeys();
   const counts={missing:0,zero:0,low:0,late:0,upcoming:0,hidden:0};
-  for(const child of [visibleChild]) for(const a of child.assignments){const c=category(a);if(assignmentInPeriod(a,visibleChild)){if(hidden.has(assignmentKey(a))){counts.hidden++;continue}if(!c)continue;counts[c]++;if(hasZeroScore(a)&&c!=='zero')counts.zero++;if(hasLowScore(a)&&c!=='low')counts.low++;if(a.late && c!=='late')counts.late++}}
+  for(const child of [visibleChild]) for(const a of child.assignments){const c=category(a);if(assignmentInPeriod(a,visibleChild)){if(hidden.has(assignmentKey(a))){counts.hidden++;continue}if(!c)continue;counts[c]++;const flags=visibleFlags(a);if(flags.zero&&c!=='zero')counts.zero++;if(flags.low&&c!=='low')counts.low++;if(flags.late&&c!=='late')counts.late++}}
   $('#summary').innerHTML=[['missing','Missing / overdue'],['zero','Zero score'],['low','Low score'],['late','Late in Canvas'],['upcoming','Upcoming'],['hidden','Hidden']].map(([key,label])=>`<button class="metric" type="button" data-filter="${key}" aria-pressed="${activeFilter===key}"><div><span>${label}</span><strong>${counts[key]}</strong></div></button>`).join('');
   document.querySelectorAll('.metric').forEach(button=>button.onclick=()=>{const next=activeFilter===button.dataset.filter?'all':button.dataset.filter;if((activeFilter==='hidden') !== (next==='hidden')){selectedAssignments.clear();activeFilter=next;render()}else{activeFilter=next;applyFilters()}});
   $('#warnings').hidden=!data.warnings.length; $('#warnings').innerHTML=data.warnings.map(escapeHTML).join('<br>');
@@ -110,7 +111,7 @@ function render(){
         if (/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) return `<a href="mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(course.name)}">Email ${escapeHTML(t.name)}</a>`;
         return `<span>${escapeHTML(t.name)}</span>`;
       }).join(' · ');
-      const contact=`${teacherLinks}${teacherLinks?' · ':''}<a href="${escapeHTML(canvasOrigin)}/conversations" target="_blank" rel="noopener">Canvas Inbox (choose teacher)</a>`;
+      const contact=sample ? `${teacherLinks}${teacherLinks?' · ':''}<span>Contact available when connected</span>` : `${teacherLinks}${teacherLinks?' · ':''}<a href="${escapeHTML(canvasOrigin)}/conversations" target="_blank" rel="noopener" aria-label="Contact teacher in Canvas (opens in a new tab)">Contact</a>`;
       const groups=[['missing','Missing or overdue'],['zero','Zero score · review'],['low','Low score · under 85%'],['late','Late in Canvas'],['upcoming','Upcoming'],['hidden','Hidden · no longer needs attention']].map(([key,label])=>{
         const rows=assignments.filter(a=>key==='hidden' ? !category(a) && hidden.has(assignmentKey(a)) : category(a)===key).sort((a,b)=>new Date(a.due||0)-new Date(b.due||0));
         if(!rows.length)return '';
@@ -118,31 +119,34 @@ function render(){
           let url='';try {const u=new URL(a.url);if(u.protocol==='https:'&&u.origin===canvasOrigin)url=u.href}catch{}
           const dueStatus=key==='upcoming'?upcomingStatus(a.due):null;
           const lateSubmitted=!!a.submitted_at || ['submitted','pending_review'].includes(a.state);
-          const lateFlag=!!a.late;
+          const flags=visibleFlags(a), lateFlag=flags.late;
           const statuses=[];
           if(key==='missing')statuses.push({type:'missing',label:a.missing?'Missing in Canvas':'Past due · no submission recorded'});
-          if(hasZeroScore(a))statuses.push({type:'zero',label:a.points_possible != null ? `Score: 0 / ${a.points_possible}` : 'Score: 0'});
-          if(hasLowScore(a))statuses.push({type:'low',label:`Low score: ${a.score} / ${a.points_possible} (under 85%)`});
+          if(flags.zero)statuses.push({type:'zero',label:a.points_possible != null ? `Score: 0 / ${a.points_possible}` : 'Score: 0'});
+          if(flags.low)statuses.push({type:'low',label:`Low score: ${a.score} / ${a.points_possible} (under 85%)`});
           if(lateFlag)statuses.push({type:'late',label:lateSubmitted?'Submitted late':'Marked late in Canvas'});
-          if(a.grade_matches_current_submission===false && (hasZeroScore(a)||hasLowScore(a)))statuses.push({type:'score-stale',label:'Score is from an earlier submission'});
+          if(a.grade_matches_current_submission===false && (flags.zero||flags.low))statuses.push({type:'score-stale',label:'Score is from an earlier submission'});
           if(dueStatus)statuses.push({type:'upcoming '+dueStatus.style,label:dueStatus.label});
-          const filters=[key,...(hasZeroScore(a)?['zero']:[]),...(hasLowScore(a)?['low']:[]),...(lateFlag?['late']:[])].join(' ');
+          const filters=[key,...(flags.zero?['zero']:[]),...(flags.low?['low']:[]),...(lateFlag?['late']:[])].join(' ');
           return `<div class="row status-row row-${key}" data-hidden="${hidden.has(assignmentKey(a))}" data-category="${filters}"><input type="checkbox" class="assignment-select" data-key="${escapeHTML(assignmentKey(a))}" aria-label="Select ${escapeHTML(a.name)}" ${selectedAssignments.has(assignmentKey(a))?'checked':''}><div class="detail"><div class="row-statuses">${statuses.map(status=>`<span class="badge ${status.type}">${escapeHTML(status.label)}</span>`).join('')}</div>${url?`<a href="${escapeHTML(url)}" target="_blank" rel="noopener">${escapeHTML(a.name)}</a>`:`<strong>${escapeHTML(a.name)}</strong>`}<small>${a.due?'Due '+escapeHTML(dateText(a.due)):'No due date'}</small></div></div>`;
         }).join('')}</div>`;
       }).join('');
-      return `<section class="course" id="class-${courseIndex}"><div class="course-head"><strong>${escapeHTML(course.name)}</strong><div class="teacher">${contact}</div></div>${groups||'<p class="empty">No assignments to show for this class.</p>'}</section>`;
+      return `<section class="course" id="class-${courseIndex}" data-course-key="${escapeHTML(String(course.id))}"><div class="course-head"><strong>${escapeHTML(course.name)}</strong><div class="teacher">${contact}</div></div>${groups}<p class="empty course-empty" hidden>No assignments to show for this class.</p></section>`;
     }).join('');
-    return `<article class="kid" data-child="${index}"><div class="kid-top"><span class="avatar">${escapeHTML(child.name.slice(0,1).toUpperCase())}</span><div><div class="kid-name">${escapeHTML(child.name)}</div><div class="kid-sub">Student overview</div></div></div>${sections||'<p class="empty">No assignments to show right now.</p>'}</article>`;
+    return `<article class="kid" data-child="${index}">${sections}</article>`;
   }).join('');
-  $('#classNav').innerHTML='<span>Jump to class</span>'+[...document.querySelectorAll('.course')].map(c=>`<a href="#${c.id}" data-course="${c.id}">${escapeHTML(c.querySelector('.course-head strong').textContent)}</a>`).join('');
-  $('#classNav').hidden=!document.querySelector('.course');
+  const courseSections=[...document.querySelectorAll('.course')];
+  if(!courseSections.some(c=>c.dataset.courseKey===selectedCourse))selectedCourse='';
+  $('#classSelect').innerHTML='<option value="">Choose a class</option>'+courseSections.map(c=>`<option value="${escapeHTML(c.dataset.courseKey)}">${escapeHTML(c.querySelector('.course-head strong').textContent)}</option>`).join('');
+  $('#classSelect').value=selectedCourse;
+  $('#classNav').hidden=!courseSections.length;
   document.querySelectorAll('.assignment-select').forEach(box=>box.addEventListener('change',()=>{const a=available.get(box.dataset.key);if(box.checked && a)selectedAssignments.set(box.dataset.key,a);else selectedAssignments.delete(box.dataset.key);updateSelection()}));
   applyFilters();
   updateSelection();
 }
 function applyFilters(){
   const query=$('#searchAssignments').value.trim().toLocaleLowerCase();
-  let visible=0;
+  let visible=0, visibleClasses=0;
   document.querySelectorAll('.metric').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.filter===activeFilter)));
   document.querySelectorAll('.course').forEach(course=>{
     const courseName=course.querySelector('.course-head strong').textContent.toLocaleLowerCase();
@@ -159,11 +163,15 @@ function applyFilters(){
       group.hidden=groupVisible===0;
       const title=group.querySelector('.group-title');if(title)title.textContent=`${title.dataset.label} · ${groupVisible}`;
     });
-    course.hidden=(activeFilter!=='all'||!!query)&&courseVisible===0;
-    const link=document.querySelector(`#classNav a[data-course="${course.id}"]`);if(link)link.hidden=course.hidden;
+    const requestedBySearch=!!query && courseName.includes(query);
+    const requestedByDropdown=course.dataset.courseKey===selectedCourse && (!query || requestedBySearch);
+    course.hidden=courseVisible===0 && !requestedBySearch && !requestedByDropdown;
+    course.querySelector('.course-empty').hidden=courseVisible>0;
+    if(!course.hidden)visibleClasses++;
   });
   const filtering=activeFilter!=='all'||!!query;
-  $('#noResults').hidden=!filtering||visible>0;
+  $('#noResults').hidden=visible>0||visibleClasses>0;
+  $('#noResults').textContent=filtering?'No assignments match your search or filter. Try another search or choose Show all.':'No assignments to show right now.';
   $('#resultCount').textContent=filtering?`${visible} assignment${visible===1?'':'s'} shown`:'';
   updateSelection();
 }
@@ -174,17 +182,18 @@ function printStatus(a){
   const labels=[];const type=category(a);
   if(a.missing)labels.push('Missing in Canvas');
   else if(type==='missing')labels.push('Past due · no submission recorded');
-  if(hasZeroScore(a))labels.push(a.points_possible != null ? `Score 0 / ${a.points_possible}` : 'Score 0');
-  if(hasLowScore(a))labels.push(`Low score ${a.score} / ${a.points_possible}`);
-  if(a.late)labels.push((!!a.submitted_at||['submitted','pending_review'].includes(a.state))?'Submitted late':'Marked late in Canvas');
-  if(a.grade_matches_current_submission===false && (hasZeroScore(a)||hasLowScore(a)))labels.push('Score from an earlier submission');
+  const flags=visibleFlags(a);
+  if(flags.zero)labels.push(a.points_possible != null ? `Score 0 / ${a.points_possible}` : 'Score 0');
+  if(flags.low)labels.push(`Low score ${a.score} / ${a.points_possible}`);
+  if(flags.late)labels.push((!!a.submitted_at||['submitted','pending_review'].includes(a.state))?'Submitted late':'Marked late in Canvas');
+  if(a.grade_matches_current_submission===false && (flags.zero||flags.low))labels.push('Score from an earlier submission');
   if(type==='upcoming')labels.push('Upcoming');
   return labels.join(' · ');
 }
 function updateSelection(){
   const boxes=visibleSelectionBoxes(), checked=boxes.filter(box=>box.checked).length;
   const selectAll=$('#selectAllShown');selectAll.disabled=!boxes.length;selectAll.checked=boxes.length>0 && checked===boxes.length;selectAll.indeterminate=checked>0 && checked<boxes.length;
-  const count=selectedAssignments.size;$('#selectionCount').textContent=`${count} selected${count!==checked?' (includes selections not shown)':''}`;$('#printSelected').disabled=count===0;$('#hideSelected').disabled=count===0 || sample || !hiddenAvailable;$('#hideSelected').textContent=activeFilter==='hidden'?'Unhide selected':'Hide selected';
+  const count=selectedAssignments.size;$('#selectionCount').textContent=`${count} selected${count!==checked?' · some not shown':''}`;$('#selectionFooter').hidden=count===0;document.body.classList.toggle('has-selection',count>0);$('#printSelected').disabled=count===0;$('#hideSelected').disabled=count===0 || sample || !hiddenAvailable;$('#hideSelected').textContent=activeFilter==='hidden'?'Unhide selected':'Hide selected';$('#hideSelected').classList.toggle('danger',activeFilter!=='hidden');
   const student=data?.children.find(child=>String(child.id ?? child.name)===selectedStudent);
   const grouped=new Map();
   for(const a of selectedAssignments.values()){
@@ -212,8 +221,8 @@ $('#hideSelected').onclick=()=>{
   pendingHide={student:selectedStudent,keys:[...selectedAssignments.keys()],action};
   $('#hideTitle').textContent=`${action==='hide'?'Hide':'Unhide'} selected assignments?`;
   $('#hideDescription').textContent=`${count} selected assignment${count===1?'':'s'} will be ${action==='hide'?'hidden from the regular dashboard':'unhidden; work still needing attention will return to the regular dashboard'}. Selections may include items outside the current view.`;
-  $('#hideConfirm').textContent=action==='hide'?'Confirm hide':'Confirm unhide';
-  $('#hideError').textContent=parentConfigured?'':'A parent must set a PIN on the host computer first. See the setup instructions.';
+  $('#hideConfirm').textContent=action==='hide'?'Confirm hide':'Confirm unhide';$('#hideConfirm').classList.toggle('danger',action==='hide');
+  $('#hideError').textContent=parentConfigured?'':'Set a dashboard PIN on the host computer first. See the setup instructions.';
   $('#parentPassword').value='';$('#hideModal').showModal();
 };
 function closeHide(){if(!$('#hideConfirm').disabled)$('#hideModal').close()}
@@ -230,25 +239,29 @@ $('#hideForm').onsubmit=async e=>{
   finally{button.disabled=false}
 };
 
+$('#classSelect').addEventListener('change',e=>{selectedCourse=e.target.value;if(selectedCourse)$('#searchAssignments').value='';applyFilters();const course=[...document.querySelectorAll('.course')].find(c=>c.dataset.courseKey===selectedCourse);if(course&&!course.hidden)course.scrollIntoView({block:'start',behavior:'smooth'})});
 $('#showOlder').addEventListener('change', e=>{showOlder=e.target.checked;render()});
 $('#periodSelect').addEventListener('change', e=>{selectedPeriod=e.target.value;render()});
 $('#searchAssignments').addEventListener('input',applyFilters);
-$('#densityToggle').onclick=()=>{const compact=$('#kids').classList.toggle('compact');$('#densityToggle').textContent=compact?'More spacing':'Compact view'};
-$('#showAll').onclick=()=>{const wasHidden=activeFilter==='hidden';activeFilter='all';$('#searchAssignments').value='';if(wasHidden){selectedAssignments.clear();render()}else applyFilters()};
+document.addEventListener('click',e=>{const options=$('#dashboardOptions');if(options.open && !options.contains(e.target))options.open=false});
+document.addEventListener('keydown',e=>{if(e.key==='Escape' && $('#dashboardOptions').open){const detail=$('.period-details');if(detail.open)detail.open=false;else{$('#dashboardOptions').open=false;$('#dashboardOptions summary').focus()}}});
+$('#showAll').onclick=()=>{const wasHidden=activeFilter==='hidden';activeFilter='all';selectedCourse='';$('#classSelect').value='';$('#searchAssignments').value='';if(wasHidden){selectedAssignments.clear();render()}else applyFilters()};
 async function load(newToken){
   $('#submit').disabled=true; $('#submit').textContent='Connecting…'; $('#error').textContent='';
   try{const res=await fetch(newToken?'/api/dashboard':'/api/refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(newToken?{token:newToken}:{})});const result=await res.json();if(res.status===409 && managed){if(data){$('#managedNotice').textContent='A refresh is already in progress. Showing the last successful sync.';$('#managedNotice').hidden=false}else showManagedStatus('loading');return}if(!res.ok)throw Error(result.error||'Connection failed.');data=result;sample=false;$('#managedNotice').hidden=true;if($('#modal').open)$('#modal').close();render()}
   catch(e){if(managed){if(data){$('#managedNotice').textContent='Refresh failed. Showing the last successful sync. '+e.message;$('#managedNotice').hidden=false}else{showManagedStatus('error',e.message)}}else{$('#error').textContent=e.message;if(!$('#modal').open)$('#modal').showModal()}}
   finally{$('#submit').disabled=false;$('#submit').textContent='Connect account'}
 }
-$('#connectOpen').onclick=$('#connectStart').onclick=()=>$('#modal').showModal();$('#close').onclick=()=>$('#modal').close();$('#connectForm').onsubmit=e=>{e.preventDefault();const token=$('#token').value.trim();$('#token').value='';load(token)};$('#refresh').onclick=()=>load();$('#pickerRefresh').onclick=()=>load();$('#switchStudent').onclick=()=>{selectedAssignments.clear();selectedStudent=null;activeFilter='all';$('#searchAssignments').value='';render()};
+$('#connectOpen').onclick=$('#connectStart').onclick=()=>$('#modal').showModal();$('#close').onclick=()=>$('#modal').close();$('#connectForm').onsubmit=e=>{e.preventDefault();const token=$('#token').value.trim();$('#token').value='';load(token)};$('#refresh').onclick=()=>load();$('#pickerRefresh').onclick=()=>load();function returnToPicker(){$('#dashboardOptions').open=false;selectedAssignments.clear();selectedStudent=null;selectedCourse='';activeFilter='all';$('#searchAssignments').value='';document.body.classList.remove('has-selection');$('#selectionFooter').hidden=true;$('#printHandout').replaceChildren();render();window.scrollTo({top:0})}
+$('#switchStudent').onclick=returnToPicker;
+$('#brandHome').addEventListener('click',e=>{if(data && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button===0){e.preventDefault();returnToPicker()}});
 $('#demo').onclick=()=>{
-  selectedAssignments.clear();selectedStudent=null;selectedPeriod='current';showOlder=false;activeFilter='all';$('#searchAssignments').value='';
+  selectedAssignments.clear();selectedStudent=null;selectedCourse='';selectedPeriod='current';showOlder=false;activeFilter='all';$('#searchAssignments').value='';
   const due=days=>new Date(Date.now()+days*86400000).toISOString();
   const course=(name,teacher)=>({id:name,name,teachers:[{name:teacher,email:''}]});
   const item=(name,course,days,extra={})=>({name,course,course_id:course,period_id:'current',due:due(days),state:'unsubmitted',submission_types:['online_upload'],...extra});
   const current={id:'current',title:'Current term',start:due(-30),end:due(30)}, previous={id:'previous',title:'Previous term',start:due(-100),end:due(-31)};
-  data={warnings:['This is sample data. Connect Canvas to see your family’s assignments.'],children:[
+  data={warnings:['Sample data. Canvas links and hiding are unavailable in the demo.'],children:[
     {name:'Sample Student A',courses:[course('Math 7','Sample teacher'),course('Life Science','Sample teacher'),course('English Language Arts','Sample teacher'),course('Social Studies','Sample teacher')],assignments:[
       item('Ratios and proportions practice','Math 7',-4,{missing:true,score:0,points_possible:20}),
       item('Unit 3 corrections','Math 7',-1),
@@ -303,4 +316,4 @@ async function checkConnection(){
     if(managed){if(data){$('#managedNotice').textContent='Dashboard connection interrupted. Showing the last successful sync.';$('#managedNotice').hidden=false}else showManagedStatus('error','The local dashboard is unavailable. Check whether its container is running.');setTimeout(checkConnection,30000)}
   }
 }
-checkConnection();
+if(location.protocol==='file:'){$('#connectOpen').hidden=true;$('#demo').click()}else checkConnection();

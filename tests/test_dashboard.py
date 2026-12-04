@@ -49,6 +49,7 @@ class CanvasTests(unittest.TestCase):
     def test_distinguishes_zero_unknown_and_ambiguous_period(self):
         def fake(path, token, params=None, list_key=None):
             if path == 'users/self/observees': return [{'id': 1, 'name': 'Student'}]
+            if path == 'courses' and params.get('enrollment_type') == 'student': return []
             if path == 'courses': return [{'id': 8, 'name': 'Math', 'observed_users':[{'id': 1}]}]
             if path.endswith('/grading_periods'): return [{'id': i, 'title': str(i), 'start_date':'2026-01-01T00:00:00Z', 'end_date':'2026-02-01T00:00:00Z'} for i in (1,2,3)]
             if params.get('grading_period_id'): return [{'assignment_id': 9}]
@@ -65,6 +66,7 @@ class CanvasTests(unittest.TestCase):
     def test_period_access_failure_warns_without_dropping_assignments(self):
         def fake(path, token, params=None, list_key=None):
             if path == 'users/self/observees': return [{'id': 1, 'name': 'Student'}]
+            if path == 'courses' and params.get('enrollment_type') == 'student': return []
             if path == 'courses': return [{'id': 8, 'name': 'Math', 'observed_users':[{'id': 1}]}]
             if path.endswith('/grading_periods'): raise URLError('grading periods unavailable')
             return [{'assignment': {'id': 9, 'name': 'Work'}, 'missing': True}]
@@ -73,9 +75,71 @@ class CanvasTests(unittest.TestCase):
         self.assertEqual(len(result['children'][0]['assignments']), 1)
         self.assertIsNone(result['children'][0]['assignments'][0]['period_id'])
 
+    def test_student_account_loads_own_courses_even_if_observees_forbidden(self):
+        from urllib.error import HTTPError
+        calls = []
+        def fake(path, token, params=None, list_key=None):
+            params = params or {}
+            calls.append((path, params))
+            if path == 'users/self/observees': raise HTTPError('https://canvas.instructure.com', 403, 'Forbidden', {}, None)
+            if path == 'courses': return [{'id': 8, 'name': 'Math'}]
+            if path.endswith('/grading_periods'): return []
+            return [{'assignment': {'id': 9, 'name': 'Practice'}, 'missing': True}]
+        with patch.object(server, 'canvas', side_effect=fake), patch.object(server, 'canvas_user', return_value={'id': 17, 'name': 'Student'}):
+            result = server.get_dashboard('token')
+        self.assertEqual([c['id'] for c in result['children']], ['17'])
+        self.assertEqual(result['children'][0]['assignments'][0]['id'], '9')
+        self.assertTrue(any(p.get('student_ids[]') == ['17'] for _, p in calls))
+
+    def test_observer_supports_more_than_two_students(self):
+        def fake(path, token, params=None, list_key=None):
+            params = params or {}
+            if path == 'users/self/observees': return [{'id': i, 'name': f'Student {i}'} for i in (1,2,3,4)]
+            if path == 'courses' and params.get('enrollment_type') == 'student': return []
+            if path == 'courses': return [{'id': 8, 'name': 'Math', 'observed_users': [{'id': i} for i in (1,2,3,4)]}]
+            if path.endswith('/grading_periods'): return []
+            return [{'assignment': {'id': 9, 'name': 'Practice'}, 'missing': True}]
+        with patch.object(server, 'canvas', side_effect=fake): result = server.get_dashboard('token')
+        self.assertEqual(len(result['children']), 4)
+        self.assertTrue(all(len(child['assignments']) == 1 for child in result['children']))
+
+    def test_failed_student_lookup_preserves_observer_data(self):
+        def fake(path, token, params=None, list_key=None):
+            params = params or {}
+            if path == 'users/self/observees': return [{'id': 1, 'name': 'Student'}]
+            if path == 'courses' and params.get('enrollment_type') == 'student': raise URLError('unavailable')
+            if path == 'courses': return [{'id': 8, 'name': 'Math', 'observed_users': [{'id': 1}]}]
+            if path.endswith('/grading_periods'): return []
+            return [{'assignment': {'id': 9, 'name': 'Practice'}, 'missing': True}]
+        with patch.object(server, 'canvas', side_effect=fake): result = server.get_dashboard('token')
+        self.assertEqual(result['children'][0]['assignments'][0]['id'], '9')
+        self.assertTrue(any('own student courses' in warning for warning in result['warnings']))
+
+    def test_student_lookup_failure_without_observer_data_fails_refresh(self):
+        def fake(path, token, params=None, list_key=None):
+            params = params or {}
+            if path == 'users/self/observees': return []
+            if path == 'courses' and params.get('enrollment_type') == 'student': raise URLError('unavailable')
+            if path == 'courses': return []
+            raise AssertionError(path)
+        with patch.object(server, 'canvas', side_effect=fake):
+            with self.assertRaises(URLError): server.get_dashboard('token')
+
+    def test_student_course_missing_from_general_list_is_included(self):
+        def fake(path, token, params=None, list_key=None):
+            params = params or {}
+            if path == 'users/self/observees': return []
+            if path == 'courses': return [{'id': 8, 'name': 'Math'}] if params.get('enrollment_type') == 'student' else []
+            if path.endswith('/grading_periods'): return []
+            return [{'assignment': {'id': 9, 'name': 'Practice'}, 'missing': True}]
+        with patch.object(server, 'canvas', side_effect=fake), patch.object(server, 'canvas_user', return_value={'id': 17, 'name': 'Student'}):
+            result = server.get_dashboard('token')
+        self.assertEqual(result['children'][0]['assignments'][0]['id'], '9')
+
     def test_missing_assignment_details_are_not_silently_dropped(self):
         def fake(path, token, params=None, list_key=None):
             if path == 'users/self/observees': return [{'id': 1, 'name': 'Student'}]
+            if path == 'courses' and params.get('enrollment_type') == 'student': return []
             if path == 'courses': return [{'id': 8, 'name': 'Course', 'observed_users': [{'id': 1}]}]
             if path.endswith('/grading_periods'): return []
             return [{'assignment_id': 9, 'assignment': None}]
@@ -85,6 +149,7 @@ class CanvasTests(unittest.TestCase):
     def test_warns_if_course_observer_student_not_in_linked_profiles(self):
         def fake(path, token, params=None, list_key=None):
             if path == 'users/self/observees': return [{'id': 1, 'name': 'Student'}]
+            if path == 'courses' and params.get('enrollment_type') == 'student': return []
             if path == 'courses': return [{'id': 8, 'name': 'Course', 'enrollments': [{'associated_user_id': 99}]}]
             if path.endswith('/grading_periods'): return []
             return []
@@ -152,7 +217,7 @@ class ManagedSecretTests(unittest.TestCase):
 
     def test_schedule_uses_requested_times_and_timezone(self):
         self.assertEqual(server.REFRESH_TIMES, {'06:30', '12:00', '15:00', '20:00'})
-        self.assertEqual(str(server.LOCAL_TIMEZONE), 'America/Denver')
+        self.assertEqual(str(server.LOCAL_TIMEZONE), __import__('os').environ.get('SCHOOLWEEK_TIMEZONE', 'America/Denver'))
 
     def test_rejects_multiline_secret(self):
         with tempfile.TemporaryDirectory() as folder:

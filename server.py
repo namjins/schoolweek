@@ -6,7 +6,11 @@ import hmac
 import time
 import sys
 import getpass
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 from contextlib import contextmanager
 import os
 import ipaddress
@@ -33,12 +37,13 @@ state_lock = threading.Lock()
 refresh_lock = threading.Lock()
 state = {'token': '', 'data': None, 'status': 'disconnected', 'error': '', 'cache_warning': ''}
 TOKEN_FILE = os.environ.get('SCHOOLWEEK_TOKEN_FILE', '')
+ENCRYPTION_KEY_FILE = os.environ.get('SCHOOLWEEK_ENCRYPTION_KEY_FILE', '')
 CACHE_FILE = os.environ.get('SCHOOLWEEK_CACHE_FILE', '')
 PRIVATE_FILE = os.environ.get('SCHOOLWEEK_PRIVATE_FILE', '')
 private_lock = threading.Lock()
 failed_attempts = []
 REFRESH_TIMES = frozenset(('06:30', '12:00', '15:00', '20:00'))
-LOCAL_TIMEZONE = ZoneInfo('America/Denver')
+LOCAL_TIMEZONE = ZoneInfo(os.environ.get('SCHOOLWEEK_TIMEZONE', 'America/Denver'))
 
 
 
@@ -77,6 +82,16 @@ def canvas(path, token, params=None, list_key=None):
     return result
 
 
+
+def canvas_user(token):
+    """Read the signed-in account without exposing its token to redirects."""
+    request = Request(BASE + '/api/v1/users/self', headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/json'})
+    with canvas_opener.open(request, timeout=25) as response:
+        user = json.load(response)
+    if not isinstance(user, dict) or user.get('id') is None:
+        raise ValueError('Canvas returned an unexpected user profile')
+    return user
+
 def assignment_url(course_id, assignment):
     # Canvas may omit html_url in embedded assignment data. Only construct a
     # fallback for numeric Canvas IDs; never link to an arbitrary host.
@@ -93,8 +108,41 @@ def assignment_url(course_id, assignment):
 
 
 def get_dashboard(token):
-    children = canvas('users/self/observees', token, {'per_page': 100})
+    observer_error = None
+    try:
+        children = canvas('users/self/observees', token, {'per_page': 100})
+    except HTTPError as error:
+        if error.code not in (403, 404):
+            raise
+        error.close()
+        observer_error = error
+        children = []
     courses = canvas('courses', token, {'enrollment_state': 'active', 'include[]': ['observed_users', 'teachers'], 'per_page': 100})
+    # A failed optional student lookup must not hide an observer's existing
+    # children. If neither account type can be determined, fail the refresh so
+    # the last successful snapshot remains available.
+    discovery_warnings = []
+    observer_available = bool(children) or any(course.get('observed_users') for course in courses)
+    student_course_ids = set()
+    self_id = None
+    try:
+        student_courses = canvas('courses', token, {'enrollment_state': 'active', 'enrollment_type': 'student', 'per_page': 100})
+        student_course_ids = {str(course['id']) for course in student_courses}
+        if student_course_ids:
+            user = canvas_user(token)
+            self_id = str(user['id'])
+            if not any(str(child['id']) == self_id for child in children):
+                children.append({'id': self_id, 'name': user.get('name') or user.get('short_name') or 'Student'})
+            known_courses = {str(course['id']) for course in courses}
+            courses.extend(course for course in student_courses if str(course['id']) not in known_courses)
+        elif observer_error and not observer_available:
+            raise observer_error
+    except (HTTPError, URLError, ValueError, TimeoutError, json.JSONDecodeError):
+        if not observer_available:
+            raise
+        discovery_warnings.append('Could not check whether this account also has its own student courses. Observer assignments are shown.')
+        self_id = None
+        student_course_ids = set()
     by_id = {str(c['id']): {'id': str(c['id']), 'name': c.get('name', 'Student'), 'assignments': [], 'courses': []} for c in children}
     # Populate observed students before parallel work; workers return results
     # without mutating shared dashboard data, preserving Canvas course order.
@@ -107,6 +155,8 @@ def get_dashboard(token):
         warnings = []
         observed = course.get('observed_users') or []
         ids = {str(u['id']) for u in observed if u.get('id') is not None}
+        if self_id is not None and str(course['id']) in student_course_ids:
+            ids.add(self_id)
         ids.update(str(e['associated_user_id']) for e in course.get('enrollments', []) if e.get('associated_user_id'))
         try:
             periods = canvas(f"courses/{course['id']}/grading_periods", token, {'per_page': 100}, list_key='grading_periods')
@@ -155,7 +205,7 @@ def get_dashboard(token):
             warnings.append(f"Canvas did not return a linked student profile for {course.get('name', 'a course')}; some assignments may be missing.")
         return entries, warnings
 
-    warnings = []
+    warnings = discovery_warnings
     # A small fixed limit avoids flooding Canvas while reducing long serial waits.
     with ThreadPoolExecutor(max_workers=3) as executor:
         for entries, course_warnings in executor.map(load_course, courses):
@@ -172,6 +222,16 @@ def read_secret():
     if not token or len(token) > 4096 or '\n' in token or '\r' in token:
         raise ValueError('Invalid secret')
     return token
+
+
+def read_encryption_secret():
+    if not ENCRYPTION_KEY_FILE:
+        return read_secret()
+    with open(ENCRYPTION_KEY_FILE, 'r', encoding='utf-8') as secret:
+        value = secret.read(4097).strip()
+    if not value or len(value) > 4096 or '\n' in value or '\r' in value:
+        raise ValueError('Invalid encryption secret')
+    return value
 
 
 
@@ -196,7 +256,8 @@ def write_cache(token, dashboard):
     try:
         with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.snapshot-', delete=False) as tmp:
             tmp_path = tmp.name
-            os.fchmod(tmp.fileno(), 0o600)
+            if hasattr(os, 'fchmod'):
+                os.fchmod(tmp.fileno(), 0o600)
             tmp.write(encrypted)
             tmp.flush()
             os.fsync(tmp.fileno())
@@ -238,11 +299,23 @@ def locked_private():
         lock_path = Path(PRIVATE_FILE).with_suffix('.lock')
         with open(lock_path, 'a+b') as lock:
             os.chmod(lock_path, 0o600)
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            if fcntl:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            else:
+                lock.seek(0, os.SEEK_END)
+                if lock.tell() == 0:
+                    lock.write(b'\0')
+                    lock.flush()
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
             try:
                 yield
             finally:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+                if fcntl:
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+                else:
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def read_private():
@@ -257,7 +330,7 @@ def read_private():
     try:
         if len(raw) < 48 or raw[:4] != b'SWP1':
             raise ValueError('Invalid settings')
-        value = json.loads(AESGCM(cache_key(read_secret(), raw[4:20])).decrypt(raw[20:32], raw[32:], b'SWP1'))
+        value = json.loads(AESGCM(cache_key(read_encryption_secret(), raw[4:20])).decrypt(raw[20:32], raw[32:], b'SWP1'))
         if not isinstance(value, dict) or not isinstance(value.get('hidden'), dict):
             raise ValueError('Invalid settings')
         return value
@@ -268,13 +341,14 @@ def read_private():
 def write_private(value):
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     salt, nonce = os.urandom(16), os.urandom(12)
-    raw = b'SWP1' + salt + nonce + AESGCM(cache_key(read_secret(), salt)).encrypt(nonce, json.dumps(value).encode(), b'SWP1')
+    raw = b'SWP1' + salt + nonce + AESGCM(cache_key(read_encryption_secret(), salt)).encrypt(nonce, json.dumps(value).encode(), b'SWP1')
     target = Path(PRIVATE_FILE)
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.parent-', delete=False) as tmp:
             tmp_path = tmp.name
-            os.fchmod(tmp.fileno(), 0o600)
+            if hasattr(os, 'fchmod'):
+                os.fchmod(tmp.fileno(), 0o600)
             tmp.write(raw)
             tmp.flush()
             os.fsync(tmp.fileno())
@@ -289,8 +363,8 @@ def password_hash(password, salt):
 
 
 def setup_parent_password():
-    password = getpass.getpass('New 4-character parent PIN: ')
-    confirm = getpass.getpass('Confirm parent PIN: ')
+    password = getpass.getpass('New 4-character dashboard PIN: ')
+    confirm = getpass.getpass('Confirm dashboard PIN: ')
     if len(password) != 4 or password != confirm:
         raise ValueError('PINs must match and be exactly 4 characters.')
     with locked_private():
@@ -298,12 +372,12 @@ def setup_parent_password():
         salt = os.urandom(16)
         settings['password'] = {'salt': salt.hex(), 'hash': password_hash(password, salt)}
         write_private(settings)
-    print('Parent PIN saved. Existing hidden assignments were preserved.')
+    print('Dashboard PIN saved. Existing hidden assignments were preserved.')
 
 
 def save_snapshot(token, dashboard):
     try:
-        write_cache(token, dashboard)
+        write_cache(read_encryption_secret() if ENCRYPTION_KEY_FILE else token, dashboard)
         warning = ''
     except (OSError, ValueError):
         warning = 'Could not save the encrypted cache; this data is available only until restart.'
@@ -314,7 +388,7 @@ def load_secret_and_connect():
     try:
         token = read_secret()
         try:
-            cached = read_cache(token)
+            cached = read_cache(read_encryption_secret() if ENCRYPTION_KEY_FILE else token)
         except ValueError:
             cached = None
             with state_lock:
@@ -431,7 +505,7 @@ class Handler(BaseHTTPRequestHandler):
                     settings = read_private()
                     stored = settings.get('password')
                     if not stored:
-                        return self.send(403, json.dumps({'error': 'A parent must set up the password on the host computer first.'}).encode(), 'application/json')
+                        return self.send(403, json.dumps({'error': 'Set up a dashboard PIN on the host computer first.'}).encode(), 'application/json')
                     valid = hmac.compare_digest(password_hash(body['password'], bytes.fromhex(stored['salt'])), stored['hash'])
                     if not valid:
                         failed_attempts.append(now)
@@ -506,18 +580,20 @@ if __name__ == '__main__':
             print(str(error), file=sys.stderr)
             sys.exit(1)
         sys.exit(0)
-    server = ThreadingHTTPServer(('0.0.0.0', 8765), Handler)
+    bind_address = os.environ.get('SCHOOLWEEK_BIND', '127.0.0.1')
+    port = int(os.environ.get('SCHOOLWEEK_PORT', '8765'))
+    server = ThreadingHTTPServer((bind_address, port), Handler)
     if TOKEN_FILE:
         with state_lock:
             state['status'] = 'loading'
         threading.Thread(target=load_secret_and_connect, daemon=True).start()
         threading.Thread(target=run_schedule, daemon=True).start()
-    print('Family Canvas dashboard: http://127.0.0.1:8765', flush=True)
+    print(f'Schoolweek dashboard: http://127.0.0.1:{port}', flush=True)
+    if bind_address != '127.0.0.1':
+        print('The dashboard is listening beyond localhost; restrict network access appropriately.', flush=True)
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.connect(('192.0.2.1', 80))
-            address = sock.getsockname()[0]
-        print(f'On your local network: http://{address}:8765', flush=True)
-    except OSError:
-        print('Find this computer’s local IP address and open http://<address>:8765 on your devices.', flush=True)
-    server.serve_forever()
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()

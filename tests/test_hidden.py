@@ -87,6 +87,7 @@ class ParentControlsTests(unittest.TestCase):
         self.assertEqual(self.request('POST', '/api/hidden', body)[0], 400)
         self.assertEqual(server.read_private()['hidden'], {})
 
+    @unittest.skipIf(server.fcntl is None, 'This cross-process test uses Unix flock')
     def test_parent_settings_lock_is_shared_between_processes(self):
         lock = str(self.private.with_suffix('.lock'))
         code = ("import fcntl,sys,time; f=open(sys.argv[1], 'a+b'); "
@@ -101,6 +102,18 @@ class ParentControlsTests(unittest.TestCase):
         finally:
             proc.wait(timeout=5)
             proc.stdout.close()
+
+    def test_windows_lock_branch_locks_and_unlocks_one_byte(self):
+        class FakeMsvcrt:
+            LK_LOCK = 1
+            LK_UNLCK = 2
+            def __init__(self): self.calls = []
+            def locking(self, fd, mode, length): self.calls.append((mode, length))
+        fake = FakeMsvcrt()
+        with patch.object(server, 'fcntl', None), patch.object(server, 'msvcrt', fake, create=True):
+            with server.locked_private():
+                pass
+        self.assertEqual(fake.calls, [(fake.LK_LOCK, 1), (fake.LK_UNLCK, 1)])
 
     def test_invalid_hidden_request_does_not_change_canvas_state(self):
         server.state.update(status='connected', error='')

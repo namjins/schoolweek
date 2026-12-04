@@ -3,6 +3,12 @@
 set -eu
 secret_file="${SCHOOLWEEK_SECRET_PATH:-$HOME/.config/schoolweek/canvas_token}"
 secret_dir=$(dirname "$secret_file")
+if [ -e "$secret_file" ]; then
+  printf '%s\n' 'Changing the token makes the encrypted cache and hidden settings unreadable until the original token is restored.' > /dev/tty
+  printf 'Type REPLACE to continue: ' > /dev/tty
+  IFS= read -r confirmation < /dev/tty || exit 1
+  if [ "$confirmation" != REPLACE ]; then printf '%s\n' 'Token replacement cancelled.' > /dev/tty; exit 1; fi
+fi
 umask 077
 if [ ! -d "$secret_dir" ]; then
   mkdir -p "$secret_dir"
