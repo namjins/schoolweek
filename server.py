@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Home-network Canvas dashboard with an optional encrypted snapshot."""
 import json
+import hashlib
+import hmac
+import time
+import sys
+import getpass
 import os
 import ipaddress
 import socket
@@ -27,6 +32,9 @@ refresh_lock = threading.Lock()
 state = {'token': '', 'data': None, 'status': 'disconnected', 'error': '', 'cache_warning': ''}
 TOKEN_FILE = os.environ.get('SCHOOLWEEK_TOKEN_FILE', '')
 CACHE_FILE = os.environ.get('SCHOOLWEEK_CACHE_FILE', '')
+PRIVATE_FILE = os.environ.get('SCHOOLWEEK_PRIVATE_FILE', '')
+private_lock = threading.Lock()
+failed_attempts = []
 REFRESH_TIMES = frozenset(('06:30', '12:00', '15:00', '20:00'))
 LOCAL_TIMEZONE = ZoneInfo('America/Denver')
 
@@ -217,6 +225,64 @@ def read_cache(token):
         raise ValueError('Cache unavailable') from None
 
 
+# Parent settings and hidden IDs share the encrypted volume, separate from the
+# replaceable Canvas snapshot. Never silently overwrite unreadable settings.
+def read_private():
+    if not PRIVATE_FILE or not TOKEN_FILE:
+        raise ValueError('Parent controls are not configured on this installation.')
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.exceptions import InvalidTag
+    try:
+        raw = Path(PRIVATE_FILE).read_bytes()
+    except FileNotFoundError:
+        return {'hidden': {}}
+    try:
+        if len(raw) < 48 or raw[:4] != b'SWP1':
+            raise ValueError('Invalid settings')
+        value = json.loads(AESGCM(cache_key(read_secret(), raw[4:20])).decrypt(raw[20:32], raw[32:], b'SWP1'))
+        if not isinstance(value, dict) or not isinstance(value.get('hidden'), dict):
+            raise ValueError('Invalid settings')
+        return value
+    except (InvalidTag, ValueError, UnicodeError, json.JSONDecodeError):
+        raise ValueError('Parent settings cannot be opened. Check the Canvas token.') from None
+
+
+def write_private(value):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    salt, nonce = os.urandom(16), os.urandom(12)
+    raw = b'SWP1' + salt + nonce + AESGCM(cache_key(read_secret(), salt)).encrypt(nonce, json.dumps(value).encode(), b'SWP1')
+    target = Path(PRIVATE_FILE)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.parent-', delete=False) as tmp:
+            tmp_path = tmp.name
+            os.fchmod(tmp.fileno(), 0o600)
+            tmp.write(raw)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_path, target)
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+
+def password_hash(password, salt):
+    return hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, 600000).hex()
+
+
+def setup_parent_password():
+    password = getpass.getpass('New 4-character parent PIN: ')
+    confirm = getpass.getpass('Confirm parent PIN: ')
+    if len(password) != 4 or password != confirm:
+        raise ValueError('PINs must match and be exactly 4 characters.')
+    with private_lock:
+        settings = read_private()
+        salt = os.urandom(16)
+        settings['password'] = {'salt': salt.hex(), 'hash': password_hash(password, salt)}
+        write_private(settings)
+    print('Parent PIN saved. Existing hidden assignments were preserved.')
+
+
 def save_snapshot(token, dashboard):
     try:
         write_cache(token, dashboard)
@@ -312,6 +378,13 @@ class Handler(BaseHTTPRequestHandler):
                 error = state['error']
                 cache_warning = state['cache_warning']
             return self.send(200, json.dumps({'connected': data is not None, 'data': data, 'status': status, 'error': error, 'cache_warning': cache_warning, 'managed': bool(TOKEN_FILE), 'canvas_origin': BASE}).encode(), 'application/json')
+        if self.path == '/api/hidden':
+            try:
+                with private_lock:
+                    settings = read_private()
+                return self.send(200, json.dumps({'hidden': settings['hidden'], 'configured': bool(settings.get('password'))}).encode(), 'application/json')
+            except (OSError, ValueError):
+                return self.send(503, json.dumps({'error': 'Parent settings are unavailable.'}).encode(), 'application/json')
         files = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'), '/style.css': ('style.css', 'text/css; charset=utf-8')}
         if self.path not in files:
             return self.send(404, b'Not found', 'text/plain')
@@ -319,9 +392,45 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, (ROOT / filename).read_bytes(), kind)
     def do_POST(self):
         origin = self.headers.get('Origin', '')
-        if not self.valid_host() or origin != 'http://' + self.headers.get('Host', '') or self.path not in ('/api/dashboard', '/api/refresh'):
+        if not self.valid_host() or origin != 'http://' + self.headers.get('Host', '') or self.path not in ('/api/dashboard', '/api/refresh', '/api/hidden'):
             return self.send(403, b'Forbidden', 'text/plain')
         try:
+            if self.path == '/api/hidden':
+                length = int(self.headers.get('Content-Length', '0'))
+                if length <= 0 or length > 65536:
+                    raise ValueError('Invalid request')
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body, dict) or not isinstance(body.get('password'), str) or len(body['password']) > 256 or not isinstance(body.get('student'), str) or not isinstance(body.get('keys'), list) or not 1 <= len(body['keys']) <= 500 or body.get('action') not in ('hide', 'unhide'):
+                    raise ValueError('Invalid request')
+                student, keys = body['student'], body['keys']
+                if not all(isinstance(k, str) and len(k) <= 512 for k in keys):
+                    raise ValueError('Invalid request')
+                with private_lock:
+                    now = time.monotonic()
+                    failed_attempts[:] = [t for t in failed_attempts if now-t < 60]
+                    if len(failed_attempts) >= 5:
+                        return self.send(429, json.dumps({'error': 'Too many attempts. Try again in a minute.'}).encode(), 'application/json')
+                    settings = read_private()
+                    stored = settings.get('password')
+                    if not stored:
+                        return self.send(403, json.dumps({'error': 'A parent must set up the password on the host computer first.'}).encode(), 'application/json')
+                    valid = hmac.compare_digest(password_hash(body['password'], bytes.fromhex(stored['salt'])), stored['hash'])
+                    if not valid:
+                        failed_attempts.append(now)
+                        return self.send(403, json.dumps({'error': 'Incorrect password.'}).encode(), 'application/json')
+                    with state_lock:
+                        dashboard = state['data'] or {}
+                    child = next((c for c in dashboard.get('children', []) if str(c.get('id', c.get('name'))) == student), None)
+                    available = {json.dumps([str(a.get('course_id') or a.get('course') or ''), str(a.get('id') or a.get('name'))], separators=(',', ':'), ensure_ascii=False) for a in child.get('assignments', [])} if child else set()
+                    if not set(keys) <= available:
+                        return self.send(400, json.dumps({'error': 'Some selected assignments are no longer available. Refresh and try again.'}).encode(), 'application/json')
+                    current = set(settings['hidden'].get(student, []))
+                    if body['action'] == 'hide': current.update(keys)
+                    else: current.difference_update(keys)
+                    settings['hidden'][student] = sorted(current)
+                    write_private(settings)
+                    failed_attempts.clear()
+                return self.send(200, json.dumps({'hidden': settings['hidden']}).encode(), 'application/json')
             if self.path == '/api/dashboard':
                 if TOKEN_FILE:
                     return self.send(403, json.dumps({'error': 'This installation uses a host-managed token. Update the secret on the host and recreate the container.'}).encode(), 'application/json')
@@ -365,6 +474,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send(502, json.dumps({'error': 'Could not connect to Canvas. Check your connection and token.'}).encode(), 'application/json')
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--set-parent-password']:
+        try:
+            setup_parent_password()
+        except (OSError, ValueError) as error:
+            print(str(error), file=sys.stderr)
+            sys.exit(1)
+        sys.exit(0)
     server = ThreadingHTTPServer(('0.0.0.0', 8765), Handler)
     if TOKEN_FILE:
         with state_lock:
