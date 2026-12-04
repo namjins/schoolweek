@@ -1,0 +1,26 @@
+services:
+  dashboard:
+    build: .
+    restart: unless-stopped
+    init: true
+    environment:
+      SCHOOLWEEK_CANVAS_URL: ${SCHOOLWEEK_CANVAS_URL:-https://canvas.instructure.com}
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:${SCHOOLWEEK_PORT:-8765}:8765"
+      - "${SCHOOLWEEK_LAN_IP:?Set SCHOOLWEEK_LAN_IP to this Mac’s local network address}:${SCHOOLWEEK_PORT:-8765}:8765"
+    volumes:
+      - dashboard_cache:/data
+    secrets:
+      - canvas_token
+
+secrets:
+  canvas_token:
+    file: ${SCHOOLWEEK_SECRET_PATH:-${HOME}/.config/schoolweek/canvas_token}
+
+volumes:
+  dashboard_cache:
