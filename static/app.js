@@ -1,7 +1,7 @@
 const $ = s => document.querySelector(s);
 let data = null, sample = false, selectedStudent = null, activeFilter = 'all', selectedPeriod = 'current', showOlder = false, managed = false, canvasOrigin = 'https://canvas.instructure.com';
 const selectedAssignments = new Map();
-let hiddenByStudent = {}, parentConfigured = false, hiddenAvailable = false;
+let hiddenByStudent = {}, parentConfigured = false, hiddenAvailable = false, hiddenVersion = 0, pendingHide = null;
 const hiddenKeys = () => new Set(hiddenByStudent[selectedStudent] || []);
 const assignmentKey = a => JSON.stringify([String(a.course_id ?? a.course ?? ''),String(a.id || a.name)]);
 const escapeHTML = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -87,7 +87,7 @@ function render(){
   $('#updated').textContent=sample?'SAMPLE DATA':data.fetched_at?'Last refreshed '+new Date(data.fetched_at).toLocaleString([],{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}):'Refresh time unavailable';
   $('#refresh').hidden=sample;
   const available=new Map(selected.assignments.map(a=>[assignmentKey(a),a]));
-  for(const key of selectedAssignments.keys()){if(available.has(key))selectedAssignments.set(key,available.get(key));else selectedAssignments.delete(key)}
+  for(const key of selectedAssignments.keys()){if(available.has(key) && hiddenKeys().has(key)===(activeFilter==='hidden'))selectedAssignments.set(key,available.get(key));else selectedAssignments.delete(key)}
   const allCourses=selected.courses || [];
   const olderIds=new Set(allCourses.filter(course=>isLikelyOlder(course,selected.assignments)).map(course=>String(course.id)));
   const visibleCourses=allCourses.filter(course=>showOlder || !olderIds.has(String(course.id)));
@@ -97,7 +97,7 @@ function render(){
   configurePeriods(visibleChild);
   const hidden = hiddenKeys();
   const counts={missing:0,zero:0,low:0,late:0,upcoming:0,hidden:0};
-  for(const child of [visibleChild]) for(const a of child.assignments){const c=category(a);if(c && assignmentInPeriod(a,visibleChild)){if(hidden.has(assignmentKey(a))){counts.hidden++;continue}counts[c]++;if(hasZeroScore(a)&&c!=='zero')counts.zero++;if(hasLowScore(a)&&c!=='low')counts.low++;if(a.late && c!=='late')counts.late++}}
+  for(const child of [visibleChild]) for(const a of child.assignments){const c=category(a);if(assignmentInPeriod(a,visibleChild)){if(hidden.has(assignmentKey(a))){counts.hidden++;continue}if(!c)continue;counts[c]++;if(hasZeroScore(a)&&c!=='zero')counts.zero++;if(hasLowScore(a)&&c!=='low')counts.low++;if(a.late && c!=='late')counts.late++}}
   $('#summary').innerHTML=[['missing','Missing / overdue'],['zero','Zero score'],['low','Low score'],['late','Late in Canvas'],['upcoming','Upcoming'],['hidden','Hidden']].map(([key,label])=>`<button class="metric" type="button" data-filter="${key}" aria-pressed="${activeFilter===key}"><div><span>${label}</span><strong>${counts[key]}</strong></div></button>`).join('');
   document.querySelectorAll('.metric').forEach(button=>button.onclick=()=>{const next=activeFilter===button.dataset.filter?'all':button.dataset.filter;if((activeFilter==='hidden') !== (next==='hidden')){selectedAssignments.clear();activeFilter=next;render()}else{activeFilter=next;applyFilters()}});
   $('#warnings').hidden=!data.warnings.length; $('#warnings').innerHTML=data.warnings.map(escapeHTML).join('<br>');
@@ -111,8 +111,8 @@ function render(){
         return `<span>${escapeHTML(t.name)}</span>`;
       }).join(' · ');
       const contact=`${teacherLinks}${teacherLinks?' · ':''}<a href="${escapeHTML(canvasOrigin)}/conversations" target="_blank" rel="noopener">Canvas Inbox (choose teacher)</a>`;
-      const groups=[['missing','Missing or overdue'],['zero','Zero score · review'],['low','Low score · under 85%'],['late','Late in Canvas'],['upcoming','Upcoming']].map(([key,label])=>{
-        const rows=assignments.filter(a=>category(a)===key).sort((a,b)=>new Date(a.due||0)-new Date(b.due||0));
+      const groups=[['missing','Missing or overdue'],['zero','Zero score · review'],['low','Low score · under 85%'],['late','Late in Canvas'],['upcoming','Upcoming'],['hidden','Hidden · no longer needs attention']].map(([key,label])=>{
+        const rows=assignments.filter(a=>key==='hidden' ? !category(a) && hidden.has(assignmentKey(a)) : category(a)===key).sort((a,b)=>new Date(a.due||0)-new Date(b.due||0));
         if(!rows.length)return '';
         return `<div class="group status-group status-${key}"><p class="group-title" data-label="${escapeHTML(label)}">${label} · ${rows.length}</p>${rows.map(a=>{
           let url='';try {const u=new URL(a.url);if(u.protocol==='https:'&&u.origin===canvasOrigin)url=u.href}catch{}
@@ -203,25 +203,29 @@ $('#selectAllShown').addEventListener('change',e=>{
 });
 $('#printSelected').addEventListener('click',()=>{if(selectedAssignments.size){updateSelection();window.print()}});
 async function loadHidden(){
-  try{const response=await fetch('/api/hidden');if(!response.ok)throw Error();const result=await response.json();hiddenByStudent=result.hidden || {};parentConfigured=!!result.configured;hiddenAvailable=true;}
-  catch{hiddenAvailable=false;}
+  const version=hiddenVersion;
+  try{const response=await fetch('/api/hidden');if(!response.ok)throw Error();const result=await response.json();if(version!==hiddenVersion)return;hiddenByStudent=result.hidden || {};parentConfigured=!!result.configured;hiddenAvailable=true;}
+  catch{if(version===hiddenVersion)hiddenAvailable=false;}
 }
 $('#hideSelected').onclick=()=>{
   const action=activeFilter==='hidden'?'unhide':'hide', count=selectedAssignments.size;
+  pendingHide={student:selectedStudent,keys:[...selectedAssignments.keys()],action};
   $('#hideTitle').textContent=`${action==='hide'?'Hide':'Unhide'} selected assignments?`;
-  $('#hideDescription').textContent=`${count} selected assignment${count===1?'':'s'} will be ${action==='hide'?'hidden from the regular dashboard':'returned to the regular dashboard'}. Selections may include items outside the current view.`;
+  $('#hideDescription').textContent=`${count} selected assignment${count===1?'':'s'} will be ${action==='hide'?'hidden from the regular dashboard':'unhidden; work still needing attention will return to the regular dashboard'}. Selections may include items outside the current view.`;
   $('#hideConfirm').textContent=action==='hide'?'Confirm hide':'Confirm unhide';
   $('#hideError').textContent=parentConfigured?'':'A parent must set a PIN on the host computer first. See the setup instructions.';
   $('#parentPassword').value='';$('#hideModal').showModal();
 };
-function closeHide(){if(!$('#hideConfirm').disabled){$('#parentPassword').value='';$('#hideModal').close()}}
+function closeHide(){if(!$('#hideConfirm').disabled)$('#hideModal').close()}
+$('#hideModal').addEventListener('close',()=>{$('#parentPassword').value='';pendingHide=null});
+$('#hideModal').addEventListener('cancel',e=>{if($('#hideConfirm').disabled)e.preventDefault()});
 $('#hideCancel').onclick=closeHide;$('#hideCancelTop').onclick=closeHide;
 $('#hideForm').onsubmit=async e=>{
   e.preventDefault();const button=$('#hideConfirm');button.disabled=true;$('#hideError').textContent='';
   try{
-    const response=await fetch('/api/hidden',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({student:selectedStudent,keys:[...selectedAssignments.keys()],action:activeFilter==='hidden'?'unhide':'hide',password:$('#parentPassword').value})});
+    const response=await fetch('/api/hidden',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...pendingHide,password:$('#parentPassword').value})});
     const result=await response.json();if(!response.ok)throw Error(result.error||'Could not update assignments.');
-    hiddenByStudent=result.hidden;selectedAssignments.clear();$('#parentPassword').value='';$('#hideModal').close();render();
+    hiddenVersion++;hiddenByStudent=result.hidden;selectedAssignments.clear();$('#parentPassword').value='';$('#hideModal').close();render();
   }catch(error){$('#hideError').textContent=error.message;$('#parentPassword').value='';$('#parentPassword').focus()}
   finally{button.disabled=false}
 };
@@ -284,8 +288,8 @@ async function checkConnection(){
     managed=!!result.managed;$('#connectOpen').hidden=managed;
     try{const origin=new URL(result.canvas_origin);if(origin.protocol==='https:' && origin.origin===result.canvas_origin){canvasOrigin=origin.origin;$('#canvasSettings').href=canvasOrigin+'/profile/settings'}}catch{}
     if(result.connected){
-      const before=JSON.stringify(hiddenByStudent);await loadHidden();
-      const changed=before!==JSON.stringify(hiddenByStudent) || !data || sample || data.fetched_at!==result.data.fetched_at;
+      const before=JSON.stringify(hiddenByStudent), wasAvailable=hiddenAvailable;await loadHidden();
+      const changed=wasAvailable!==hiddenAvailable || before!==JSON.stringify(hiddenByStudent) || !data || sample || data.fetched_at!==result.data.fetched_at;
       if(changed){data=result.data;sample=false;render()}
       const notices=[];
       if(!hiddenAvailable)notices.push('Hidden assignment settings are unavailable; previously hidden assignments may appear until the settings can be opened.');

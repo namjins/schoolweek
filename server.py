@@ -6,6 +6,8 @@ import hmac
 import time
 import sys
 import getpass
+import fcntl
+from contextlib import contextmanager
 import os
 import ipaddress
 import socket
@@ -227,6 +229,22 @@ def read_cache(token):
 
 # Parent settings and hidden IDs share the encrypted volume, separate from the
 # replaceable Canvas snapshot. Never silently overwrite unreadable settings.
+@contextmanager
+def locked_private():
+    # Coordinate both request threads and the separate PIN-setup process.
+    with private_lock:
+        if not PRIVATE_FILE:
+            raise ValueError('Parent controls are not configured on this installation.')
+        lock_path = Path(PRIVATE_FILE).with_suffix('.lock')
+        with open(lock_path, 'a+b') as lock:
+            os.chmod(lock_path, 0o600)
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
 def read_private():
     if not PRIVATE_FILE or not TOKEN_FILE:
         raise ValueError('Parent controls are not configured on this installation.')
@@ -275,7 +293,7 @@ def setup_parent_password():
     confirm = getpass.getpass('Confirm parent PIN: ')
     if len(password) != 4 or password != confirm:
         raise ValueError('PINs must match and be exactly 4 characters.')
-    with private_lock:
+    with locked_private():
         settings = read_private()
         salt = os.urandom(16)
         settings['password'] = {'salt': salt.hex(), 'hash': password_hash(password, salt)}
@@ -380,7 +398,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, json.dumps({'connected': data is not None, 'data': data, 'status': status, 'error': error, 'cache_warning': cache_warning, 'managed': bool(TOKEN_FILE), 'canvas_origin': BASE}).encode(), 'application/json')
         if self.path == '/api/hidden':
             try:
-                with private_lock:
+                with locked_private():
                     settings = read_private()
                 return self.send(200, json.dumps({'hidden': settings['hidden'], 'configured': bool(settings.get('password'))}).encode(), 'application/json')
             except (OSError, ValueError):
@@ -405,7 +423,7 @@ class Handler(BaseHTTPRequestHandler):
                 student, keys = body['student'], body['keys']
                 if not all(isinstance(k, str) and len(k) <= 512 for k in keys):
                     raise ValueError('Invalid request')
-                with private_lock:
+                with locked_private():
                     now = time.monotonic()
                     failed_attempts[:] = [t for t in failed_attempts if now-t < 60]
                     if len(failed_attempts) >= 5:
@@ -468,6 +486,13 @@ class Handler(BaseHTTPRequestHandler):
                 state.update(status='error', error='Canvas rejected the connection. Check the token and account access.')
             message = 'Canvas rejected the token or access to this account.' if e.code in (401, 403) else f'Canvas returned an error (HTTP {e.code}).'
             self.send(502, json.dumps({'error': message}).encode(), 'application/json')
+        except (ValueError, OSError, TypeError, KeyError) as e:
+            if self.path == '/api/hidden':
+                status = 400 if isinstance(e, (ValueError, TypeError, KeyError)) else 503
+                return self.send(status, json.dumps({'error': 'Could not update hidden assignments. Check the selection and parent settings.'}).encode(), 'application/json')
+            with state_lock:
+                state.update(status='error', error='Could not connect to Canvas. Check your connection and token.')
+            return self.send(502, json.dumps({'error': 'Could not connect to Canvas. Check your connection and token.'}).encode(), 'application/json')
         except Exception:
             with state_lock:
                 state.update(status='error', error='Could not connect to Canvas. Check your connection and token.')

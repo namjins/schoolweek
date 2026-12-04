@@ -2,6 +2,9 @@ import json
 import tempfile
 import threading
 import unittest
+import subprocess
+import sys
+import time
 from pathlib import Path
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
@@ -83,6 +86,27 @@ class ParentControlsTests(unittest.TestCase):
         body = {'student': '1', 'keys': ['["2","999"]'], 'action': 'hide', 'password': 'correct-password'}
         self.assertEqual(self.request('POST', '/api/hidden', body)[0], 400)
         self.assertEqual(server.read_private()['hidden'], {})
+
+    def test_parent_settings_lock_is_shared_between_processes(self):
+        lock = str(self.private.with_suffix('.lock'))
+        code = ("import fcntl,sys,time; f=open(sys.argv[1], 'a+b'); "
+                "fcntl.flock(f, fcntl.LOCK_EX); print('locked', flush=True); time.sleep(0.6)")
+        proc = subprocess.Popen([sys.executable, '-c', code, lock], stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(proc.stdout.readline().strip(), 'locked')
+            start = time.monotonic()
+            with server.locked_private():
+                elapsed = time.monotonic() - start
+            self.assertGreater(elapsed, 0.25)
+        finally:
+            proc.wait(timeout=5)
+            proc.stdout.close()
+
+    def test_invalid_hidden_request_does_not_change_canvas_state(self):
+        server.state.update(status='connected', error='')
+        self.assertEqual(self.request('POST', '/api/hidden', {'action': 'hide'})[0], 400)
+        self.assertEqual(server.state['status'], 'connected')
+        self.assertEqual(server.state['error'], '')
 
     def test_rate_limit_and_corrupted_data_are_not_overwritten(self):
         body = {'student': '1', 'keys': ['["2","3"]'], 'action': 'hide', 'password': 'wrong'}
