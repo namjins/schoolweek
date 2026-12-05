@@ -1,7 +1,10 @@
 const $ = s => document.querySelector(s);
 let data = null, sample = false, selectedStudent = null, selectedCourse = '', activeFilter = 'all', selectedPeriod = 'current', showOlder = false, managed = false, canvasOrigin = 'https://canvas.instructure.com';
+let renderedTimeSignature = '';
+let refreshRevision = 0, manualRefresh = false, connectionTimer, checkingConnection = false, checkConnectionAgain = false, localUnavailable = false, accountSession = '';
+let hideRequest = null;
 const selectedAssignments = new Map();
-let hiddenByStudent = {}, parentConfigured = false, hiddenAvailable = false, hiddenVersion = 0, pendingHide = null;
+let hiddenByStudent = {}, parentConfigured = false, hiddenAvailable = false, hiddenVersion = 0, pendingHide = null, maxHideKeys = 0;
 const hiddenKeys = () => new Set(hiddenByStudent[selectedStudent] || []);
 const assignmentKey = a => JSON.stringify([String(a.course_id ?? a.course ?? ''),String(a.id || a.name)]);
 const escapeHTML = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -10,6 +13,7 @@ const upcomingStatus = d => {
   return hours <= 24 ? {style:'due-red', label:'Due within 24 hours'} : hours <= 72 ? {style:'due-yellow', label:'Due within 3 days'} : {style:'due-green', label:'Due later'};
 };
 const dateText = d => d ? new Date(d).toLocaleString(undefined, {month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}) : 'No due date';
+const savedStatus = a => a.stale_since ? `Saved on ${dateText(a.stale_since)}` : '';
 const hasZeroScore = a => typeof a.score === 'number' && Number.isFinite(a.score) && a.score === 0;
 const hasLowScore = a => typeof a.score === 'number' && Number.isFinite(a.score) && a.score !== 0 && typeof a.points_possible === 'number' && Number.isFinite(a.points_possible) && a.points_possible > 0 && a.score / a.points_possible < 0.85;
 const visibleFlags = a => ({zero: !a.missing && hasZeroScore(a), low: hasLowScore(a), late: !!a.late && !(a.missing && hasZeroScore(a))});
@@ -24,14 +28,13 @@ function category(a) {
   if (!submitted && a.due && new Date(a.due) >= new Date() && !types.includes('none')) return 'upcoming';
   return null;
 }
+const timeSignature = children => JSON.stringify(children.map(child => [child.assignments.map(a => [category(a), category(a)==='upcoming' ? upcomingStatus(a.due).label : '']), (child.courses || []).map(c => [isLikelyOlder(c, child.assignments), (c.periods || []).map(p => [Date.now() >= new Date(p.start).getTime(), Date.now() > new Date(p.end).getTime()])])]));
 const periodKey = p => `${p.start}|${p.end}`;
 function periodsFor(child){
   const now=Date.now(), periods=new Map();
   for(const course of child.courses || []) for(const p of course.periods || []){
-    if(new Date(p.end).getTime()<now){
-      const key=periodKey(p);
-      if(!periods.has(key))periods.set(key,p);
-    }
+    const key=periodKey(p);
+    if(!periods.has(key) && (key===selectedPeriod || new Date(p.end).getTime()<now || new Date(p.start).getTime()>now))periods.set(key,p);
   }
   return [...periods.values()].sort((a,b)=>new Date(b.end)-new Date(a.end));
 }
@@ -49,8 +52,13 @@ function assignmentInPeriod(a, child){
   return periodKey(period)===selectedPeriod;
 }
 function configurePeriods(child){
-  const previous=periodsFor(child);
-  const options=[{value:'current',label:'Current grading period'},...previous.map(p=>({value:periodKey(p),label:`${p.title} (ended ${new Date(p.end).toLocaleDateString()})`})),{value:'unknown',label:'Period unknown'}];
+  const now=Date.now();
+  const otherPeriods=periodsFor(child).map(p=>{
+    const start=new Date(p.start), end=new Date(p.end);
+    const timing=start.getTime()>now ? `starts ${start.toLocaleDateString()}` : end.getTime()<now ? `ended ${end.toLocaleDateString()}` : 'current';
+    return {value:periodKey(p),label:`${p.title} (${timing})`};
+  });
+  const options=[{value:'current',label:'Current grading period'},...otherPeriods,{value:'unknown',label:'Period unknown'}];
   if(!options.some(o=>o.value===selectedPeriod))selectedPeriod='current';
   $('#periodSelect').innerHTML=options.map(o=>`<option value="${escapeHTML(o.value)}">${escapeHTML(o.label)}</option>`).join('');
   $('#periodSelect').value=selectedPeriod;
@@ -68,21 +76,49 @@ function isLikelyOlder(course, assignments, now=Date.now()){
   return dates.length>0 && Math.max(...dates)<now-180*86400000;
 }
 function render(){
+  if(managed && !sample && !hiddenAvailable){
+    selectedAssignments.clear();
+    $('#kids').replaceChildren();
+    $('#studentChoices').replaceChildren();
+    $('#printHandout').replaceChildren();
+    $('#selectionFooter').hidden=true;
+    document.body.classList.remove('has-selection');
+    if($('#hideModal').open)closeHide();
+    $('#managedNotice').hidden=true;
+    showManagedStatus('settings','Assignments will appear when Schoolweek can read the hidden assignment settings. Try again, or check the PIN recovery instructions.');
+    return;
+  }
+  renderedTimeSignature=timeSignature(data.children);
   $('#welcome').hidden=true; $('#managedStatus').hidden=true;
   const selected = data.children.find(child => String(child.id ?? child.name) === selectedStudent);
-  if (!selected) selectedStudent = null;
+  if (!selected && selectedStudent!==null){
+    selectedStudent=null;
+    selectedAssignments.clear();
+    $('#kids').replaceChildren();
+    $('#printHandout').replaceChildren();
+    $('#selectionFooter').hidden=true;
+    document.body.classList.remove('has-selection');
+    if($('#hideModal').open)closeHide();
+  }
   document.body.classList.toggle('viewing-student',!!selected);
   $('#studentPicker').hidden=!!selected; $('#dashboard').hidden=!selected;
   $('#connection').textContent=sample?'●  Sample data':'●  Connected to Canvas'; $('#connection').classList.toggle('live',!sample);
   if (!selected) {
+    const focusedStudent=document.activeElement?.closest('.student-choice')?.dataset.student;
     $('#pickerWarnings').hidden=!data.warnings.length;
     $('#pickerWarnings').innerHTML=data.warnings.map(escapeHTML).join('<br>');
     $('#noStudents').hidden=!!data.children.length;
     $('#pickerRefresh').hidden=sample;
-    $('#studentChoices').innerHTML=data.children.map((child,index)=>`<button class="student-choice" data-index="${index}"><span class="avatar">${escapeHTML(child.name.slice(0,1).toUpperCase())}</span><span><strong>${escapeHTML(child.name)}</strong><small>View assignments</small></span></button>`).join('');
-    document.querySelectorAll('.student-choice').forEach(button=>button.onclick=()=>{const child=data.children[Number(button.dataset.index)];selectedStudent=String(child.id ?? child.name);selectedAssignments.clear();selectedCourse='';selectedPeriod='current';showOlder=false;activeFilter='all';$('#searchAssignments').value='';render()});
+    $('#studentChoices').innerHTML=data.children.map(child=>`<button class="student-choice" data-student="${escapeHTML(child.id ?? child.name)}"><span class="avatar">${escapeHTML(child.name.slice(0,1).toUpperCase())}</span><span><strong>${escapeHTML(child.name)}</strong><small>View assignments</small></span></button>`).join('');
+    const choices=[...document.querySelectorAll('.student-choice')];
+    choices.forEach(button=>button.onclick=()=>{selectedStudent=button.dataset.student;selectedAssignments.clear();selectedCourse='';selectedPeriod='current';showOlder=false;activeFilter='all';$('#searchAssignments').value='';render()});
+    if(focusedStudent!==undefined)(choices.find(button=>button.dataset.student===focusedStudent) || choices[0] || $('#pickerRefresh')).focus({preventScroll:true});
     return;
   }
+  const focused = document.activeElement;
+  const focusedRow = focused?.closest('.row');
+  const focusedKey = focusedRow?.querySelector('.assignment-select')?.dataset.key;
+  const focusedFilter = focused?.closest('.metric')?.dataset.filter;
   $('#connection').textContent=sample?'●  Sample data':'●  Connected to Canvas'; $('#connection').classList.toggle('live',!sample);
   $('#studentTitle').textContent=selected.name + '’s schoolwork';
   $('#updated').textContent=sample?'SAMPLE DATA':data.fetched_at?'Last refreshed '+new Date(data.fetched_at).toLocaleString([],{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}):'Refresh time unavailable';
@@ -126,6 +162,7 @@ function render(){
           if(flags.low)statuses.push({type:'low',label:`Low score: ${a.score} / ${a.points_possible} (under 85%)`});
           if(lateFlag)statuses.push({type:'late',label:lateSubmitted?'Submitted late':'Marked late in Canvas'});
           if(a.grade_matches_current_submission===false && (flags.zero||flags.low))statuses.push({type:'score-stale',label:'Score is from an earlier submission'});
+          if(a.stale_since)statuses.push({type:'score-stale',label:savedStatus(a)});
           if(dueStatus)statuses.push({type:'upcoming '+dueStatus.style,label:dueStatus.label});
           const filters=[key,...(flags.zero?['zero']:[]),...(flags.low?['low']:[]),...(lateFlag?['late']:[])].join(' ');
           return `<div class="row status-row row-${key}" data-hidden="${hidden.has(assignmentKey(a))}" data-category="${filters}"><input type="checkbox" class="assignment-select" data-key="${escapeHTML(assignmentKey(a))}" aria-label="Select ${escapeHTML(a.name)}" ${selectedAssignments.has(assignmentKey(a))?'checked':''}><div class="detail"><div class="row-statuses">${statuses.map(status=>`<span class="badge ${status.type}">${escapeHTML(status.label)}</span>`).join('')}</div>${url?`<a href="${escapeHTML(url)}" target="_blank" rel="noopener">${escapeHTML(a.name)}</a>`:`<strong>${escapeHTML(a.name)}</strong>`}<small>${a.due?'Due '+escapeHTML(dateText(a.due)):'No due date'}</small></div></div>`;
@@ -142,7 +179,13 @@ function render(){
   $('#classNav').hidden=!courseSections.length;
   document.querySelectorAll('.assignment-select').forEach(box=>box.addEventListener('change',()=>{const a=available.get(box.dataset.key);if(box.checked && a)selectedAssignments.set(box.dataset.key,a);else selectedAssignments.delete(box.dataset.key);updateSelection()}));
   applyFilters();
-  updateSelection();
+  if (focusedKey) {
+    const box = visibleSelectionBoxes().find(box => box.dataset.key === focusedKey);
+    const control = focused.matches('a') ? box?.closest('.row').querySelector('a') || box : box;
+    (control || $('#searchAssignments')).focus({preventScroll:true});
+  } else if (focusedFilter) {
+    document.querySelector(`.metric[data-filter="${focusedFilter}"]`)?.focus({preventScroll:true});
+  }
 }
 function applyFilters(){
   const query=$('#searchAssignments').value.trim().toLocaleLowerCase();
@@ -188,12 +231,16 @@ function printStatus(a){
   if(flags.late)labels.push((!!a.submitted_at||['submitted','pending_review'].includes(a.state))?'Submitted late':'Marked late in Canvas');
   if(a.grade_matches_current_submission===false && (flags.zero||flags.low))labels.push('Score from an earlier submission');
   if(type==='upcoming')labels.push('Upcoming');
+  if(a.stale_since)labels.push(savedStatus(a));
   return labels.join(' · ');
 }
 function updateSelection(){
   const boxes=visibleSelectionBoxes(), checked=boxes.filter(box=>box.checked).length;
   const selectAll=$('#selectAllShown');selectAll.disabled=!boxes.length;selectAll.checked=boxes.length>0 && checked===boxes.length;selectAll.indeterminate=checked>0 && checked<boxes.length;
-  const count=selectedAssignments.size;$('#selectionCount').textContent=`${count} selected${count!==checked?' · some not shown':''}`;$('#selectionFooter').hidden=count===0;document.body.classList.toggle('has-selection',count>0);$('#printSelected').disabled=count===0;$('#hideSelected').disabled=count===0 || sample || !hiddenAvailable;$('#hideSelected').textContent=activeFilter==='hidden'?'Unhide selected':'Hide selected';$('#hideSelected').classList.toggle('danger',activeFilter!=='hidden');
+  const count=selectedAssignments.size;
+  const overHideLimit=hiddenAvailable && count>maxHideKeys;
+  $('#selectionCount').textContent=`${count} selected${count!==checked?' · some not shown':''}${overHideLimit?` · Select up to ${maxHideKeys} to hide or unhide at once`:''}`;
+  $('#selectionFooter').hidden=count===0;document.body.classList.toggle('has-selection',count>0);$('#printSelected').disabled=count===0;$('#hideSelected').disabled=count===0 || sample || !hiddenAvailable || overHideLimit || !!hideRequest;$('#hideSelected').textContent=activeFilter==='hidden'?'Unhide selected':'Hide selected';$('#hideSelected').classList.toggle('danger',activeFilter!=='hidden');
   const student=data?.children.find(child=>String(child.id ?? child.name)===selectedStudent);
   const grouped=new Map();
   for(const a of selectedAssignments.values()){
@@ -211,10 +258,34 @@ $('#selectAllShown').addEventListener('change',e=>{
   updateSelection();
 });
 $('#printSelected').addEventListener('click',()=>{if(selectedAssignments.size){updateSelection();window.print()}});
-async function loadHidden(){
+async function fetchLocalJSON(path, options={}, controller=new AbortController(), timeoutMs=10000){
+  const timeout=setTimeout(()=>controller.abort(),timeoutMs);
+  try{
+    const response=await fetch(path,{...options,signal:controller.signal});
+    const result=await response.json();
+    if(!response.ok){
+      const error=Error(result?.error || 'Local request failed');
+      error.status=response.status;
+      throw error;
+    }
+    return result;
+  }finally{
+    clearTimeout(timeout);
+  }
+}
+async function loadHidden(isCurrent){
   const version=hiddenVersion;
-  try{const response=await fetch('/api/hidden');if(!response.ok)throw Error();const result=await response.json();if(version!==hiddenVersion)return;hiddenByStudent=result.hidden || {};parentConfigured=!!result.configured;hiddenAvailable=true;}
-  catch{if(version===hiddenVersion)hiddenAvailable=false;}
+  try{
+    const result=await fetchLocalJSON('/api/hidden');
+    if(version!==hiddenVersion || !isCurrent())return;
+    if(!result.hidden || typeof result.hidden!=='object' || Array.isArray(result.hidden) ||
+       !Object.values(result.hidden).every(Array.isArray) || !Number.isInteger(result.max_keys) || result.max_keys<=0){
+      hiddenAvailable=false;
+      return;
+    }
+    hiddenByStudent=result.hidden;parentConfigured=!!result.configured;maxHideKeys=result.max_keys;hiddenAvailable=true;
+  }
+  catch{if(version===hiddenVersion && isCurrent())hiddenAvailable=false;}
 }
 $('#hideSelected').onclick=()=>{
   const action=activeFilter==='hidden'?'unhide':'hide', count=selectedAssignments.size;
@@ -225,18 +296,46 @@ $('#hideSelected').onclick=()=>{
   $('#hideError').textContent=parentConfigured?'':'Set a dashboard PIN on the host computer first. See the setup instructions.';
   $('#parentPassword').value='';$('#hideModal').showModal();
 };
-function closeHide(){if(!$('#hideConfirm').disabled)$('#hideModal').close()}
+function closeHide(){hideRequest?.abort();$('#hideModal').close()}
 $('#hideModal').addEventListener('close',()=>{$('#parentPassword').value='';pendingHide=null});
-$('#hideModal').addEventListener('cancel',e=>{if($('#hideConfirm').disabled)e.preventDefault()});
+$('#hideModal').addEventListener('cancel',()=>hideRequest?.abort());
 $('#hideCancel').onclick=closeHide;$('#hideCancelTop').onclick=closeHide;
 $('#hideForm').onsubmit=async e=>{
-  e.preventDefault();const button=$('#hideConfirm');button.disabled=true;$('#hideError').textContent='';
+  e.preventDefault();
+  if(hideRequest || !pendingHide)return;
+  const pin=$('#parentPassword'), button=$('#hideConfirm'), request=pendingHide;
+  if([...pin.value].length!==4){
+    $('#hideError').textContent='Enter your four-character PIN.';
+    pin.focus();
+    return;
+  }
+  const controller=hideRequest=new AbortController();
+  const session=accountSession;
+  button.disabled=true;$('#hideError').textContent='';
+  const body=JSON.stringify({...request,password:pin.value});
+  pin.value='';
   try{
-    const response=await fetch('/api/hidden',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...pendingHide,password:$('#parentPassword').value})});
-    const result=await response.json();if(!response.ok)throw Error(result.error||'Could not update assignments.');
-    hiddenVersion++;hiddenByStudent=result.hidden;selectedAssignments.clear();$('#parentPassword').value='';$('#hideModal').close();render();
-  }catch(error){$('#hideError').textContent=error.message;$('#parentPassword').value='';$('#parentPassword').focus()}
-  finally{button.disabled=false}
+    const result=await fetchLocalJSON('/api/hidden',{method:'POST',headers:{'Content-Type':'application/json'},body},controller);
+    if(accountSession!==session)return;
+    hiddenVersion++;hiddenByStudent=result.hidden;selectedAssignments.clear();
+    $('#hideModal').close();
+  }catch(error){
+    if(accountSession!==session)return;
+    const version=++hiddenVersion;
+    await loadHidden(()=>version===hiddenVersion);
+    if(pendingHide===request && $('#hideModal').open){
+      $('#hideError').textContent=controller.signal.aborted?'Schoolweek did not get a reply. Check the Hidden filter before trying again.':error.message;
+      pin.focus();
+    }
+    if(accountSession===session && !$('#hideModal').open && controller.signal.aborted){
+      $('#managedNotice').textContent='The request was interrupted. Check the Hidden filter to see whether it went through.';
+      $('#managedNotice').hidden=false;
+    }
+  }finally{
+    hideRequest=null;
+    button.disabled=false;
+    if(data)render();
+  }
 };
 
 $('#classSelect').addEventListener('change',e=>{selectedCourse=e.target.value;if(selectedCourse)$('#searchAssignments').value='';applyFilters();const course=[...document.querySelectorAll('.course')].find(c=>c.dataset.courseKey===selectedCourse);if(course&&!course.hidden)course.scrollIntoView({block:'start',behavior:'smooth'})});
@@ -247,10 +346,28 @@ document.addEventListener('click',e=>{const options=$('#dashboardOptions');if(op
 document.addEventListener('keydown',e=>{if(e.key==='Escape' && $('#dashboardOptions').open){const detail=$('.period-details');if(detail.open)detail.open=false;else{$('#dashboardOptions').open=false;$('#dashboardOptions summary').focus()}}});
 $('#showAll').onclick=()=>{const wasHidden=activeFilter==='hidden';activeFilter='all';selectedCourse='';$('#classSelect').value='';$('#searchAssignments').value='';if(wasHidden){selectedAssignments.clear();render()}else applyFilters()};
 async function load(newToken){
+  if(manualRefresh)return;
+  manualRefresh=true;
+  refreshRevision++;
+  const controller=new AbortController();
   $('#submit').disabled=true; $('#submit').textContent='Connecting…'; $('#error').textContent='';
-  try{const res=await fetch(newToken?'/api/dashboard':'/api/refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(newToken?{token:newToken}:{})});const result=await res.json();if(res.status===409 && managed){if(data){$('#managedNotice').textContent='A refresh is already in progress. Showing the last successful sync.';$('#managedNotice').hidden=false}else showManagedStatus('loading');return}if(!res.ok)throw Error(result.error||'Connection failed.');data=result;sample=false;$('#managedNotice').hidden=true;if($('#modal').open)$('#modal').close();render()}
-  catch(e){if(managed){if(data){$('#managedNotice').textContent='Refresh failed. Showing the last successful sync. '+e.message;$('#managedNotice').hidden=false}else{showManagedStatus('error',e.message)}}else{$('#error').textContent=e.message;if(!$('#modal').open)$('#modal').showModal()}}
-  finally{$('#submit').disabled=false;$('#submit').textContent='Connect account'}
+  try{
+    const options=newToken?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:newToken})}:{method:'POST'};
+    await fetchLocalJSON(newToken?'/api/dashboard':'/api/refresh',options,controller,30000);
+    if($('#modal').open)$('#modal').close();
+  }catch(error){
+    if(controller.signal.aborted || error.status===409){
+      if($('#modal').open)$('#modal').close();
+      $('#managedNotice').textContent='Canvas may still be refreshing. Schoolweek will check for updates.';
+      $('#managedNotice').hidden=false;
+    }else if(managed){
+      if(data){$('#managedNotice').textContent='Refresh failed. '+error.message;$('#managedNotice').hidden=false;}
+      else showManagedStatus('error',error.message);
+    }else{$('#error').textContent=error.message;if(!$('#modal').open)$('#modal').showModal();}
+  }finally{
+    manualRefresh=false;refreshRevision++;$('#submit').disabled=false;$('#submit').textContent='Connect account';
+    checkConnection();
+  }
 }
 $('#connectOpen').onclick=$('#connectStart').onclick=()=>$('#modal').showModal();$('#close').onclick=()=>$('#modal').close();$('#connectForm').onsubmit=e=>{e.preventDefault();const token=$('#token').value.trim();$('#token').value='';load(token)};$('#refresh').onclick=()=>load();$('#pickerRefresh').onclick=()=>load();function returnToPicker(){$('#dashboardOptions').open=false;selectedAssignments.clear();selectedStudent=null;selectedCourse='';activeFilter='all';$('#searchAssignments').value='';document.body.classList.remove('has-selection');$('#selectionFooter').hidden=true;$('#printHandout').replaceChildren();render();window.scrollTo({top:0})}
 $('#switchStudent').onclick=returnToPicker;
@@ -289,31 +406,72 @@ $('#demo').onclick=()=>{
 };
 function showManagedStatus(status,message){
   $('#welcome').hidden=true;$('#studentPicker').hidden=true;$('#dashboard').hidden=true;$('#managedStatus').hidden=false;
-  $('#managedStatusTitle').textContent=status==='loading'?'Connecting to Canvas…':'Could not connect to Canvas';
+  $('#managedStatusTitle').textContent=status==='settings'?'Could not load hidden assignment settings':status==='loading'?'Connecting to Canvas…':'Could not connect to Canvas';
   $('#managedStatusText').textContent=status==='loading'?'The dashboard is loading assignments. This can take a few minutes.':(message||'Check the token, Canvas access, and network; then retry.');
   $('#managedRetry').hidden=status==='loading';
-  $('#connection').textContent=status==='loading'?'●  Connecting':'●  Connection failed';
+  $('#connection').textContent=status==='settings'?'●  Settings unavailable':status==='loading'?'●  Connecting':'●  Connection failed';
 }
-$('#managedRetry').onclick=()=>{showManagedStatus('loading');load()};
+$('#managedRetry').onclick=()=>{
+  if(localUnavailable || (data && managed && !hiddenAvailable))return checkConnection();
+  showManagedStatus('loading');
+  return load();
+};
+function clearAccountView(session){
+  accountSession=session;
+  data=null;sample=false;selectedStudent=null;selectedCourse='';selectedPeriod='current';activeFilter='all';showOlder=false;
+  selectedAssignments.clear();
+  $('#searchAssignments').value='';
+  $('#dashboard').hidden=true;$('#studentPicker').hidden=true;
+  $('#kids').replaceChildren();$('#studentChoices').replaceChildren();$('#printHandout').replaceChildren();
+  if($('#hideModal').open)closeHide();
+  hiddenVersion++;hiddenByStudent={};hiddenAvailable=false;
+}
 async function checkConnection(){
+  if(checkingConnection){checkConnectionAgain=true;return;}
+  checkingConnection=true;
+  clearTimeout(connectionTimer);
+  const revision=refreshRevision;
+  const isCurrent=()=>revision===refreshRevision;
+  let delay=30000;
   try{
-    const response=await fetch('/api/dashboard');const result=await response.json();
+    const result=await fetchLocalJSON('/api/dashboard');
+    localUnavailable=false;
+    if(!isCurrent())return;
     managed=!!result.managed;$('#connectOpen').hidden=managed;
-    try{const origin=new URL(result.canvas_origin);if(origin.protocol==='https:' && origin.origin===result.canvas_origin){canvasOrigin=origin.origin;$('#canvasSettings').href=canvasOrigin+'/profile/settings'}}catch{}
+    try{const origin=new URL(result.canvas_origin);if(origin.protocol==='https:'){canvasOrigin=origin.origin;$('#canvasSettings').href=canvasOrigin+'/profile/settings'}}catch{}
     if(result.connected){
-      const before=JSON.stringify(hiddenByStudent), wasAvailable=hiddenAvailable;await loadHidden();
-      const changed=wasAvailable!==hiddenAvailable || before!==JSON.stringify(hiddenByStudent) || !data || sample || data.fetched_at!==result.data.fetched_at;
+      if(accountSession!==result.account_session){
+        clearAccountView(result.account_session);
+      }
+      const before=JSON.stringify(hiddenByStudent), wasAvailable=hiddenAvailable, previousLimit=maxHideKeys;
+      if(managed)await loadHidden(isCurrent);
+      if(!isCurrent())return;
+      const changed=wasAvailable!==hiddenAvailable || maxHideKeys!==previousLimit || before!==JSON.stringify(hiddenByStudent) || !data || sample || data.fetched_at!==result.data.fetched_at || data.view_revision!==result.data.view_revision;
       if(changed){data=result.data;sample=false;render()}
+      if(managed && !hiddenAvailable)return;
       const notices=[];
-      if(!hiddenAvailable)notices.push('Hidden assignment settings are unavailable; previously hidden assignments may appear until the settings can be opened.');
       if(result.status==='loading')notices.push('Refreshing from Canvas; showing the last successful sync.');
       if(result.status==='error')notices.push('The latest refresh failed. Showing the last successful sync. '+result.error);
       if(result.cache_warning)notices.push(result.cache_warning);
       $('#managedNotice').textContent=notices.join(' ');$('#managedNotice').hidden=!notices.length;
-    }else if(managed)showManagedStatus(result.status,result.error);
-    if(managed)setTimeout(checkConnection,result.status==='loading'&&!result.connected?2000:30000);
+    }else{
+      if(data && !sample)clearAccountView('');
+      if(managed)showManagedStatus(result.status,result.error);
+      else if(!sample){$('#managedStatus').hidden=true;$('#welcome').hidden=false;}
+    }
+    if(result.status==='loading'&&!result.connected)delay=2000;
   }catch{
-    if(managed){if(data){$('#managedNotice').textContent='Dashboard connection interrupted. Showing the last successful sync.';$('#managedNotice').hidden=false}else showManagedStatus('error','The local dashboard is unavailable. Check whether its container is running.');setTimeout(checkConnection,30000)}
+    localUnavailable=true;
+    if(!isCurrent())return;
+    if(data && !sample){$('#managedNotice').textContent='Dashboard connection interrupted. Showing the last successful sync.';$('#managedNotice').hidden=false}else showManagedStatus('error','The local dashboard is unavailable. Check whether it is running.');
+  }finally{
+    checkingConnection=false;
+    connectionTimer=setTimeout(checkConnection,checkConnectionAgain?0:delay);
+    checkConnectionAgain=false;
   }
 }
+setInterval(()=>{
+  if(data && !$('#dashboard').hidden &&
+     renderedTimeSignature!==timeSignature(data.children))render();
+},30000);
 if(location.protocol==='file:'){$('#connectOpen').hidden=true;$('#demo').click()}else checkConnection();

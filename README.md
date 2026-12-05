@@ -49,7 +49,7 @@ If you cannot create a token or your school blocks API access, contact the schoo
 
 ## First-time setup: Docker for household sharing
 
-Start Docker Desktop and wait for it to finish starting before continuing. Open a terminal in the extracted project folder. The setup asks for your Canvas address, private local IPv4 address, time zone, token, and a four-character PIN. It does not replace an existing `.env` or token file. If a token file already exists, setup asks you to confirm it belongs to the Canvas address you entered.
+Start Docker Desktop and wait for it to finish starting before continuing. Open a terminal in the extracted project folder. The setup asks for your Canvas address, private local IPv4 address, time zone, token, and a four-character PIN. It gives the installation a private token file and a unique Compose project name so it has its own data volume. On Mac or Linux, if you point setup at an existing token file, it asks before making a private copy for the new installation.
 
 ### Mac or Linux
 
@@ -138,11 +138,13 @@ Use this when a token expires or you need a new one **for the same Canvas accoun
    .\.venv\Scripts\python.exe run-local.py --replace-token
    ```
 
-4. Start Schoolweek using the normal personal start command. Check that it refreshes and that your hidden assignments are still present. The new token is not checked with Canvas until the dashboard refreshes. Once it works, revoke the old token in Canvas if it is still active and your school permits it.
+4. Schoolweek checks the new token with Canvas before saving it. Start Schoolweek normally and check that it refreshes and that your hidden assignments are still present. Once it works, revoke the old token in Canvas if it is still active and your school permits it.
 
 If the terminal cannot hide your token while you type, Schoolweek stops without accepting it. Open a normal Terminal, PowerShell, or Chromebook Linux terminal window and try again.
 
 Schoolweek keeps a protected local encryption secret so the PIN, hidden choices, and cached assignments remain readable after token replacement. For an existing installation, this secret is a copy of the original token; it can still grant Canvas access until that token is revoked. Keep the personal data folder private and back it up securely. Never share the token or encryption secret.
+
+The first startup after upgrading an older personal installation needs a working token and internet access to record the original Canvas account. If the old token has already stopped working and the account has never been verified, Schoolweek cannot safely attach the saved data to a replacement token. Use `--start-fresh` to keep the old files in a backup while setting up again.
 
 ## Recover a personal setup
 
@@ -150,36 +152,78 @@ First stop Schoolweek with **Ctrl+C** and open a terminal in the project folder.
 
 | Problem | Option and what to do |
 | --- | --- |
-| The Canvas address or time-zone configuration is missing or invalid | Add `--recover-config` and enter the address and time zone for the same Canvas account. This leaves your token and saved assignments untouched. |
+| The Canvas address or time-zone configuration is missing or invalid | Add `--recover-config` and enter the verified address and time zone for the same Canvas account. If an older installation has no record of its original address, restore the original configuration from a backup before reusing its token. |
 | The saved token is missing | If you have replaced the token using the steps above, add `--replace-token` and enter a new token. Otherwise, add `--restore-token` and enter the **original** token that was used to encrypt the saved data. Then use `--replace-token` to add a working token. |
 | Your saved data cannot be opened after the encryption secret was lost or damaged | Add `--restore-key` and enter the original token that was used to encrypt the saved data. The program checks it against the saved data before replacing the encryption secret. Your current Canvas token does not change. |
 | The original token is correct, but an unreadable saved assignment snapshot prevents recovery | Add `--set-aside-cache` and type `SET ASIDE` when asked. This moves the old encrypted snapshot to a backup in the same private data folder; it does not change your PIN or hidden choices. Retry recovery or start Schoolweek and refresh to get a new snapshot. Keep the backup private. |
 | You no longer have the original token or a usable backup, or you want to switch Canvas accounts | Add `--start-fresh`. The program asks you to type `START FRESH`, then moves your old data into a backup folder and tells you its location. Run the normal start command to set up again. The new setup starts with no hidden choices or old PIN; assignments return after a successful Canvas sync. The backup may contain private information and tokens, so keep it secure. |
 
-For example, on a Chromebook the first option is `.venv/bin/python run-local.py --recover-config`. Schoolweek checks saved data before starting so it does not overwrite it with the wrong encryption secret. If the original encryption secret and its backups are lost, existing encrypted hidden choices cannot be recovered. If both the configuration and token are missing, recover the configuration first, then use the token steps. Do not post tokens, encryption secrets, or backup files when asking for help.
+For example, on a Chromebook the first option is `.venv/bin/python run-local.py --recover-config`. Schoolweek checks saved data before starting so it does not overwrite it with the wrong encryption secret. If the original encryption secret and its backups are lost, existing encrypted hidden choices cannot be recovered. If both the configuration and token are missing, recover the configuration first, then use the token steps. Back up the entire personal data folder, including `canvas-account.json`. Do not post tokens, encryption secrets, or backup files when asking for help.
 
 ## Everyday use
 
 - Select a count to filter by missing/overdue, zero score, low score, late, upcoming, or hidden. Classes without assignments to display are hidden from the list. Search for a class or choose it from **Jump to class** to show it anyway. **Show all** clears the status filter and search.
-- Missing, late, zero, and low-score items default to the current grading period. Open **Options** to choose an earlier period or **Period unknown** when needed. Upcoming assignments remain visible across periods. Older courses are hidden by default; **Options → Show older courses** includes them.
+- Missing, late, zero, and low-score items default to the current grading period. Open **Options** to choose another grading period or **Period unknown** when needed. Upcoming assignments remain visible across periods. Older courses are hidden by default; **Options → Show older courses** includes them.
 - Select individual assignments or **Select all shown**. A footer appears with **Print selected** to create a checklist grouped by class and **Hide selected** to hide work. Selections can include items outside the current filter. Switching students or entering or leaving the Hidden filter clears selections.
 - Select assignments and choose **Hide selected**, then enter the PIN. Anyone can view the **Hidden** filter; unhiding also requires the PIN. Hiding changes the dashboard, not Canvas. A hidden item remains listed when it no longer needs attention if Canvas still returns it. An unhidden completed item does not appear in the regular list unless it needs attention again.
-- Open **Options** and choose **Refresh** for an immediate update. Automatic refreshes run at 6:30 a.m., noon, 3 p.m., and 8 p.m. in the configured time zone. The Options menu shows the last successful refresh. A failed refresh leaves the last successful data visible. A scheduled refresh is missed if the computer is asleep or the dashboard is stopped; for the personal setup, keep the terminal running.
+- Open **Options** and choose **Refresh** for an immediate update. Automatic refreshes run at 6:30 a.m., noon, 3 p.m., and 8 p.m. in the configured time zone. The Options menu shows the last successful refresh. A failed refresh leaves the last successful data visible. If a course temporarily fails to load during an otherwise successful refresh, the dashboard labels any work it retains from an earlier sync. If Canvas denies access to that course's submissions, the dashboard removes those assignments. A scheduled refresh is missed if the computer is asleep or the dashboard is stopped; for the personal setup, keep the terminal running.
 
-For Docker, the encrypted snapshot and hidden settings are stored in a Docker volume. Docker derives the encryption key from the Canvas token, so changing that token makes existing settings and cache unreadable until the original token is restored. For personal setup, use the guided replacement above to preserve access. Deleting the Docker volume permanently deletes saved settings and cache. `docker compose down` stops and removes the container but preserves the volume; do not add `-v` unless you intend to delete the data.
+For Docker, the encrypted snapshot and hidden settings are stored in a Docker volume. Docker derives the encryption key from the Canvas token, so changing that token makes existing settings and cache unreadable with the new token. Before saving a new snapshot, Schoolweek moves the unreadable one to a `snapshot-backup-*.enc` file in the same volume and shows the filename on the dashboard. For personal setup, use the guided replacement above to preserve access. Deleting the Docker volume permanently deletes saved settings and cache. `docker compose down` stops and removes the container but preserves the volume; do not add `-v` unless you intend to delete the data.
+
+To recover assignment data from a Docker backup, open a private terminal in the project folder. Replace `BACKUP_FILENAME` below with the exact `snapshot-backup-*.enc` filename from the dashboard warning. If the warning is gone, list the volume's files with `docker compose run --rm --no-deps dashboard ls /data`.
+
+```sh
+docker compose run --rm --no-deps dashboard python /app/server.py --recover-snapshot BACKUP_FILENAME
+```
+
+Enter the original Canvas token when prompted. The command decrypts the archive and prints the recovered assignments as JSON. It leaves the archive, active snapshot, current token, and PIN settings in place. The output contains student information. Keep any copy private.
+
+### Confirm the school address when upgrading Docker
+
+New Docker setups record the school address before Schoolweek reads the token. If an existing installation asks you to confirm its address, check the original school address in Canvas or a trusted configuration backup. Make sure `SCHOOLWEEK_CANVAS_URL` in `.env` matches and the token file contains the original account's token. If `SCHOOLWEEK_SECRET_PATH` is missing, copy the original token file to a private file for this installation, keep access restricted to your user, and put the new file's absolute path in `.env`. Then run these commands from the project folder, substituting that original address.
+
+```sh
+docker compose build dashboard
+docker compose run --rm --no-deps dashboard python /app/server.py --bind-canvas-origin https://school.example.edu
+docker compose up -d
+```
+
+The confirmation command contacts the confirmed Canvas site to verify the account. If an older installation has neither encrypted data nor an account record, this host confirmation is required before it can sync again. If you move to a different school, set up a separate installation with its own volume and a token from that school.
+
+The first account verification after this upgrade uses a token that opens the existing encrypted PIN settings, or the saved assignment snapshot if the installation has no PIN settings. Start the upgraded dashboard with that original token before replacing it. If the original token has expired or is missing and the account was never verified, use a separate installation with its own volume and keep the old volume for recovery. Future replacement tokens must belong to the verified account.
+
+### Replace a Docker token and recover the PIN settings
+
+If `SCHOOLWEEK_SECRET_PATH` is missing in `.env` or points to the old shared `.config/schoolweek/canvas_token` file in your home folder, copy the original token into a private file for this installation before rotating it. Choose a new absolute path in a private folder outside this repo and set `SCHOOLWEEK_SECRET_PATH='YOUR_NEW_PATH'` in this installation's `.env`. Leave the old file in place for any other installation that still needs it.
+
+From the project folder, run `docker compose build dashboard` so the replacement helper can use the current image. Run `sh setup-docker-token.sh` on Mac or Linux, or `powershell -ExecutionPolicy Bypass -File .\setup-token-windows.ps1` on Windows. Paste a new access token for the same Canvas account. The helper verifies the account before replacing the token file. After it confirms the new token was saved, run `docker compose up -d --force-recreate` to give the container the new file.
+
+If the PIN or hidden choices are unavailable after rotation, run:
+
+```sh
+docker compose exec dashboard python /app/server.py --recover-parent-settings
+```
+
+Type **RECOVER** and enter the original token to keep the existing PIN and hidden choices. If that token is unavailable, type **RESET** and choose a new PIN. Reset starts with an empty hidden list and preserves the old encrypted settings in a backup. A first-time installation with no prior settings should use the normal PIN setup command.
+
+The dashboard keeps assignments off screen while it cannot read the hidden assignment settings. After recovering the settings, select **Retry connection** to see assignments again.
+
+To restore a saved backup later, list files with `docker compose exec dashboard ls /data`, then run `docker compose exec dashboard python /app/server.py --recover-parent-settings BACKUP_FILENAME`. Choose **RECOVER** and enter the token that encrypted that backup.
 
 ## Troubleshooting
 
 - **Docker is not ready:** Start Docker Desktop and wait for it to finish. On Linux, verify your account can run Docker and that the Compose plugin is installed.
-- **Setup says `.env` already exists:** It deliberately protects your settings. To start an existing installation, open a terminal in the project folder and run `docker compose up -d`. To change the address or time zone, edit `.env` and run `docker compose up -d`. Never put a token or PIN in `.env`.
+- **Setup says `.env` already exists:** To start an existing installation, open a terminal in the project folder and run `docker compose up -d`. To change the time zone, edit `.env` and run `docker compose up -d`. Keep the existing Compose project name when upgrading so Docker keeps using the same data volume. Never put a token or PIN in `.env`.
+- **Docker setup stopped before finishing:** Check the school address in `.env`, then follow [Confirm the school address when upgrading Docker](#confirm-the-school-address-when-upgrading-docker). After the dashboard starts, run `docker compose exec dashboard python /app/server.py --set-parent-password` to choose a PIN.
 - **Docker setup started the dashboard but PIN setup failed:** Run `docker compose exec dashboard python /app/server.py --set-parent-password` in the project folder. This command also changes an existing PIN; it preserves hidden choices.
 - **Personal setup says PIN setup failed:** Start it again using the personal dashboard start command above. You can retry choosing the PIN without entering the token again.
 - **The dashboard cannot start because its address or port is already in use:** Another copy of Schoolweek or another program may already be using port 8765. Stop the other copy and try again. To stop a Docker copy, open a terminal in its project folder and run `docker compose stop`; this preserves its saved data. Then start the copy you want to use.
 - **A phone or Chromebook cannot connect to a Docker host:** Check that the host is awake, Docker is running, the two devices are on the same trusted network, and the address in `.env` still matches the host's local IPv4 address. Guest-network isolation and host firewall settings can block the connection. If the IP changes, update `SCHOOLWEEK_LAN_IP` in `.env` and run `docker compose up -d`.
 - **Setup reports an environment variable override:** Clear the named `SCHOOLWEEK_...` variable in your terminal, then rerun setup. The setup answers must not be silently overridden by older environment settings.
 - **Connection to Canvas fails:** Check the Canvas address, internet connection, token expiry, API permissions, and whether your school permits the connection. The dashboard reports the last successful refresh. See the encryption warning above before replacing or revoking a token.
+- **A restart does not show saved assignments after an interrupted refresh:** If Canvas may have answered before the interruption, Schoolweek skips the old copy until it can finish and save a fresh sync. If the first connection failed before Canvas received a request, the previously saved copy remains available. See also the cache warning if the data folder or volume is unwritable.
 - **Personal setup says its configuration is invalid or its token is missing:** Follow [Recover a personal setup](#recover-a-personal-setup).
-- **A Docker token expired or needs replacement:** First understand the encryption warning above: the old saved cache and hidden settings will not open with the new token. Revoke or create tokens in Canvas according to your school’s rules. On Mac or Linux, run `sh setup-docker-token.sh` in the project folder. On Windows, run `powershell -ExecutionPolicy Bypass -File .\setup-token-windows.ps1` in that folder. After the token is saved, run `docker compose up -d --force-recreate` to give the container the new file. The dashboard will need a fresh sync; the original token is needed to read the old encrypted settings. The Windows helper assumes the default token location created by the guided setup.
+- **A Docker token expired or needs replacement:** Follow [Replace a Docker token and recover the PIN settings](#replace-a-docker-token-and-recover-the-pin-settings).
 - **No students or classes appear:** A student account needs active courses; an observer account needs students linked in Canvas. Canvas may restrict what the account can see. Verify the linked students and course access in Canvas, then refresh. Some individual course observer relationships may not be returned by Canvas's linked-student endpoint.
 - **Assignments appear under Period unknown:** Canvas did not provide a usable grading-period association. Select **Period unknown** to review them. Verify dates, scores, and statuses in Canvas.
 - **A teacher email link is missing:** Canvas did not provide an address. Select **Contact** to open Canvas Inbox, sign in as the student, and select the class and teacher. A mail link opens the device's configured email app or handler.

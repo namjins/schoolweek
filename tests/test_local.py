@@ -18,6 +18,11 @@ spec.loader.exec_module(local)
 
 
 class LocalSetupTests(unittest.TestCase):
+    def setUp(self):
+        profile = patch.object(local, 'canvas_user', return_value={'id': 7})
+        self.profile = profile.start()
+        self.addCleanup(profile.stop)
+
     def test_accepts_https_origin_and_rejects_unsafe_values(self):
         self.assertEqual(local.normalize_origin(' https://school.example.edu/ '), 'https://school.example.edu')
         for value in ('http://school.example.edu', 'https://user:secret@localhost', 'https://school.example.edu/path', 'https://school.example.edu:bad', 'https://school.example.edu/?x=1'):
@@ -186,6 +191,27 @@ class LocalSetupTests(unittest.TestCase):
                 local.recover_config(folder)
             self.assertEqual(json.loads(config.read_text())['timezone'], 'America/Denver')
 
+    def test_recovery_and_replacement_keep_bound_origin_and_account(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            origin = 'https://school.example.edu'
+            token = folder / 'canvas_token'
+            token.write_text('original')
+            binding = local.verify_account(origin, 'original')
+            (folder / 'canvas-account.json').write_text(json.dumps(binding))
+            self.profile.reset_mock()
+            with patch('builtins.input', return_value='https://other.example.edu'), self.assertRaisesRegex(ValueError, 'different installation'):
+                local.recover_config(folder)
+            self.profile.assert_not_called()
+            with patch('builtins.input', side_effect=['https://SCHOOL.example.edu:443', 'America/Denver']):
+                local.recover_config(folder)
+            self.profile.return_value = {'id': 8}
+            with patch.object(local.getpass, 'getpass', return_value='replacement'), self.assertRaisesRegex(ValueError, 'another Canvas account'):
+                local.replace_token(folder)
+            self.assertEqual(token.read_text(), 'original')
+            self.assertEqual(local.read_account(folder), binding)
+            self.assertFalse((folder / 'encryption_key').exists())
+
     def test_start_fresh_keeps_backup_and_requires_confirmation(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory) / 'schoolweek'
@@ -251,7 +277,9 @@ class LocalSetupTests(unittest.TestCase):
             pid, terminal = pty.fork()
             if pid == 0:
                 env = dict(os.environ, SCHOOLWEEK_LOCAL_DATA_DIR=str(folder), SCHOOLWEEK_PORT='0')
-                os.execve(sys.executable, [sys.executable, str(Path(__file__).resolve().parent.parent / 'run-local.py'), '--replace-token'], env)
+                launcher = str(Path(__file__).resolve().parent.parent / 'run-local.py')
+                code = "import runpy, canvas_connection, sys; canvas_connection.canvas_user = lambda *args: {'id': 7}; sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')"
+                os.execve(sys.executable, [sys.executable, '-c', code, launcher, '--replace-token'], env)
             output = b''
             sent = False
             status = None

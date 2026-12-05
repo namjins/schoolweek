@@ -21,7 +21,7 @@ services:
 
 secrets:
   canvas_token:
-    file: ${SCHOOLWEEK_SECRET_PATH:-${HOME}/.config/schoolweek/canvas_token}
+    file: ${SCHOOLWEEK_SECRET_PATH:?Set SCHOOLWEEK_SECRET_PATH to this installation’s private token file}
 
 volumes:
   dashboard_cache:

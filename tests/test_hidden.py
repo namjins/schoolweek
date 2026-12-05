@@ -50,6 +50,7 @@ class ParentControlsTests(unittest.TestCase):
         conn.request(method, path, json.dumps(body) if body is not None else None, headers)
         response = conn.getresponse()
         raw = response.read()
+        self.assertEqual(response.getheader('Content-Length'), str(len(raw)))
         try: parsed = json.loads(raw)
         except json.JSONDecodeError: parsed = raw.decode()
         result = response.status, parsed
@@ -60,7 +61,9 @@ class ParentControlsTests(unittest.TestCase):
         key = '["2","3"]'
         body = {'student': '1', 'keys': [key], 'action': 'hide', 'password': 'wrong-password'}
         self.assertEqual(self.request('POST', '/api/hidden', body)[0], 403)
-        self.assertEqual(self.request('GET', '/api/hidden')[1]['hidden'], {})
+        hidden_settings = self.request('GET', '/api/hidden')[1]
+        self.assertEqual(hidden_settings['hidden'], {})
+        self.assertEqual(hidden_settings['max_keys'], server.MAX_HIDE_KEYS)
         body['password'] = 'correct-password'
         self.assertEqual(self.request('POST', '/api/hidden', body, False)[0], 403)
         self.assertEqual(self.request('POST', '/api/hidden', body)[0], 200)
@@ -81,6 +84,37 @@ class ParentControlsTests(unittest.TestCase):
         settings = server.read_private()
         self.assertEqual(settings['hidden']['1'], ['[\"2\",\"3\"]'])
         self.assertEqual(settings['password']['hash'], server.password_hash('a123', bytes.fromhex(settings['password']['salt'])))
+
+    def test_docker_rotation_can_recover_choices_or_archive_them_and_reset(self):
+        former = server.read_private()
+        former['hidden'] = {'1': ['example']}
+        server.write_private(former)
+        with patch.object(server, 'ORIGIN_FILE', str(self.private.with_name('canvas-origin'))), \
+                patch.object(server, 'canvas_user', return_value={'id': 1}) as profile, \
+                patch.object(server, 'read_secret', return_value='new-key'):
+            with self.assertRaisesRegex(server.CanvasOriginError, 'original token'):
+                server.verify_docker_account('new-key')
+            profile.assert_not_called()
+            self.assertFalse(self.private.with_name('canvas-account.json').exists())
+            server.verify_docker_account('test-secret')
+            with patch('builtins.input', return_value='RECOVER'), patch.object(server, 'hidden_input', return_value='wrong'):
+                with self.assertRaises(ValueError):
+                    server.recover_parent_settings()
+            self.assertEqual(list(self.private.parent.glob('parent-backup-*')), [])
+            with patch('builtins.input', return_value='RECOVER'), patch.object(server, 'hidden_input', return_value='test-secret'):
+                server.recover_parent_settings()
+            self.assertEqual(server.read_private(), former)
+            backup, = self.private.parent.glob('parent-backup-*')
+            with patch('builtins.input', return_value='RESET'), patch.object(server, 'hidden_input', side_effect=['5678', '5678']):
+                server.recover_parent_settings()
+            self.assertEqual(server.read_private()['hidden'], {})
+            self.assertNotEqual(server.read_private()['password'], former['password'])
+            self.assertEqual(len(list(self.private.parent.glob('parent-backup-*'))), 2)
+            self.private.unlink()
+            self.assertEqual(self.request('GET', '/api/hidden')[0], 503)
+            with patch('builtins.input', return_value='RECOVER'), patch.object(server, 'hidden_input', return_value='test-secret'):
+                server.recover_parent_settings(backup.name)
+            self.assertEqual(server.read_private(), former)
 
     def test_rejects_assignments_not_belonging_to_student(self):
         body = {'student': '1', 'keys': ['["2","999"]'], 'action': 'hide', 'password': 'correct-password'}

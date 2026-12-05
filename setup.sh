@@ -6,7 +6,7 @@ if [ -e .env ]; then
   printf '%s\n' 'An .env file already exists. Setup will not replace it.' 'See README.md for starting or updating an existing installation.' >&2
   exit 1
 fi
-for option in SCHOOLWEEK_CANVAS_URL SCHOOLWEEK_LAN_IP SCHOOLWEEK_TIMEZONE SCHOOLWEEK_PORT; do
+for option in SCHOOLWEEK_CANVAS_URL SCHOOLWEEK_LAN_IP SCHOOLWEEK_TIMEZONE SCHOOLWEEK_PORT COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE; do
   eval 'existing=${'"$option"'-}'
   if [ -n "$existing" ]; then
     printf 'Unset %s in this terminal before guided setup; it would override the answers.\n' "$option" >&2
@@ -47,7 +47,14 @@ case "$chosen_zone" in ''|/*|*..*|*[!A-Za-z0-9_+/-]*) printf '%s\n' 'Enter a tim
 if [ -d /usr/share/zoneinfo ] && [ ! -f "/usr/share/zoneinfo/$chosen_zone" ]; then
   printf '%s\n' 'That time zone was not found. Enter a valid IANA time zone.' >&2; exit 1
 fi
-secret_file=${SCHOOLWEEK_SECRET_PATH:-$HOME/.config/schoolweek/canvas_token}
+umask 077
+if [ -n "${SCHOOLWEEK_SECRET_PATH:-}" ]; then
+  secret_file=$SCHOOLWEEK_SECRET_PATH
+else
+  mkdir -p "$HOME/.config/schoolweek"
+  secret_dir=$(mktemp -d "$HOME/.config/schoolweek/install.XXXXXXXX")
+  secret_file=$secret_dir/canvas_token
+fi
 case "$secret_file" in /*) ;; *) printf '%s\n' 'SCHOOLWEEK_SECRET_PATH must be an absolute path.' >&2; exit 1;; esac
 case "$secret_file" in *"'"*|*'
 '*) printf '%s\n' 'The token file path contains an unsupported character.' >&2; exit 1;; esac
@@ -55,13 +62,24 @@ if [ -e "$secret_file" ]; then
   printf 'A token file already exists. Does it belong to %s? Type YES to reuse it: ' "$canvas_url"
   IFS= read -r reuse_token
   if [ "$reuse_token" != YES ]; then printf '%s\n' 'Setup cancelled; the token was not changed.' >&2; exit 1; fi
+  secret_dir=$(mktemp -d "$(dirname "$secret_file")/install.XXXXXXXX")
+  cp "$secret_file" "$secret_dir/canvas_token"
+  chmod 600 "$secret_dir/canvas_token"
+  secret_file=$secret_dir/canvas_token
 else
-  sh ./setup-docker-token.sh
+  SCHOOLWEEK_SECRET_PATH="$secret_file" sh ./setup-docker-token.sh
 fi
-umask 077
-printf "SCHOOLWEEK_CANVAS_URL=%s\nSCHOOLWEEK_LAN_IP=%s\nSCHOOLWEEK_TIMEZONE=%s\nSCHOOLWEEK_SECRET_PATH='%s'\n" "$canvas_url" "$local_ip" "$chosen_zone" "$secret_file" > .env
+installation_id=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
+project_name=schoolweek-$installation_id
+printf "COMPOSE_PROJECT_NAME=%s\nSCHOOLWEEK_CANVAS_URL=%s\nSCHOOLWEEK_LAN_IP=%s\nSCHOOLWEEK_TIMEZONE=%s\nSCHOOLWEEK_SECRET_PATH='%s'\n" "$project_name" "$canvas_url" "$local_ip" "$chosen_zone" "$secret_file" > .env
+if [ -n "${SCHOOLWEEK_SECRET_PATH:-}" ]; then
+  printf '%s\n' 'Clear SCHOOLWEEK_SECRET_PATH in your terminal before running Docker Compose again so it uses the path saved in .env.'
+  unset SCHOOLWEEK_SECRET_PATH
+fi
 printf '%s\n' 'Building and starting the dashboard. This may take a few minutes.'
-docker compose up --build -d
+docker compose build dashboard
+docker compose run --rm --no-deps dashboard python /app/server.py --bind-canvas-origin "$canvas_url"
+docker compose up -d
 printf '%s\n' 'Choose a four-character dashboard PIN for hiding assignments.'
 sh ./setup-parent-password.sh
 printf '\nDashboard: http://127.0.0.1:8765\nOther devices on your trusted network: http://%s:8765\n' "$local_ip"

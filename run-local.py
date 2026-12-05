@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Run one person's Schoolweek dashboard on this computer only, without Docker."""
 import getpass
+import hashlib
+from http.client import HTTPException
 import json
 import os
 import secrets
@@ -11,8 +13,8 @@ import tempfile
 import warnings
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from canvas_connection import RefreshTimeout, canvas_user, normalize_origin
 
 try:
     import fcntl
@@ -30,18 +32,6 @@ def data_directory():
     if os.name == 'nt':
         return Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local') / 'Schoolweek'
     return Path.home() / '.config' / 'schoolweek-local'
-
-
-def normalize_origin(value):
-    value = value.strip().rstrip('/')
-    parsed = urlsplit(value)
-    try:
-        parsed.port
-    except ValueError:
-        raise ValueError('Enter a valid Canvas HTTPS address.') from None
-    if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
-        raise ValueError('Enter the Canvas HTTPS address only, such as https://school.instructure.com.')
-    return value
 
 
 def validate_config(config):
@@ -142,11 +132,37 @@ def dashboard_stopped():
         yield
 
 
+def read_account(folder):
+    # Keep the verified origin independent of the configuration it protects.
+    try:
+        account = json.loads((folder / 'canvas-account.json').read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+    if not isinstance(account, dict) or not all(isinstance(account.get(field), str) and account[field] for field in ('origin', 'id', 'token_sha256')):
+        raise ValueError('Canvas account information is invalid. Restore it from a backup before continuing.')
+    return account
+
+
+def verify_account(origin, token, expected=None):
+    fingerprint = hashlib.sha256(token.encode()).hexdigest()
+    if expected and expected['origin'] != origin:
+        raise ValueError('The Canvas address belongs to a different installation. Use --start-fresh to switch schools.')
+    if expected and expected['token_sha256'] == fingerprint:
+        return expected
+    try:
+        account_id = str(canvas_user(token, origin)['id'])
+    except (OSError, ValueError, HTTPException, RefreshTimeout):
+        raise RuntimeError('Could not verify the Canvas account. Check the address, token, and connection. Saved data was kept.') from None
+    if expected and expected['id'] != account_id:
+        raise ValueError('This token belongs to another Canvas account. Use --start-fresh to switch accounts.')
+    return {'origin': origin, 'id': account_id, 'token_sha256': fingerprint}
+
+
 def replace_token(folder):
     token_path, key_path = folder / 'canvas_token', folder / 'encryption_key'
     if not (folder / 'config.json').is_file():
         raise RuntimeError('Personal setup has no configuration. Run --recover-config first.')
-    validate_config(json.loads((folder / 'config.json').read_text(encoding='utf-8')))
+    origin = validate_config(json.loads((folder / 'config.json').read_text(encoding='utf-8')))['canvas_url']
     key_source = key_path if key_path.exists() else token_path
     key = key_source.read_text(encoding='utf-8').strip() if key_source.is_file() else None
     if key is None and any((folder / name).exists() for name in ('parent.enc', 'snapshot.enc')):
@@ -157,11 +173,18 @@ def replace_token(folder):
         verify_saved_data(folder, key)
     print('Use a new token for the same Canvas account. Your PIN, hidden work, and saved data will be kept.')
     new_token = prompt_secret('New Canvas token (input is hidden): ')
+    account = read_account(folder)
+    if not account and any((folder / name).exists() for name in ('parent.enc', 'snapshot.enc', 'encryption_key')):
+        if not token_path.is_file():
+            raise RuntimeError('Restore the original token and verify its Canvas account before replacing it.')
+        account = verify_account(origin, token_path.read_text(encoding='utf-8').strip())
+    account = verify_account(origin, new_token, account)
     if key is not None and not key_path.exists():
         # Install the old encryption secret before changing the token. If interrupted,
         # either the old or new token works with this key on the next start.
         replace_private_file(key_path, key)
     replace_private_file(token_path, new_token)
+    replace_private_file(folder / 'canvas-account.json', json.dumps(account))
     print('Token saved. Start Schoolweek normally and check that it refreshes successfully.')
 
 
@@ -189,8 +212,17 @@ def restore_key(folder):
 
 
 def recover_config(folder):
-    print('Enter the Canvas address and time zone for this existing personal installation.')
+    account = read_account(folder)
+    origin = account['origin'] if account else None
+    if not origin:
+        try:
+            origin = normalize_origin(json.loads((folder / 'config.json').read_text(encoding='utf-8'))['canvas_url'])
+        except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError):
+            if any((folder / name).exists() for name in ('canvas_token', 'parent.enc', 'snapshot.enc', 'encryption_key')):
+                raise RuntimeError('The original Canvas address could not be established. Restore the configuration from a backup or use --start-fresh.') from None
     canvas_url = normalize_origin(input('Canvas address (example https://school.instructure.com): '))
+    if origin and canvas_url != origin:
+        raise ValueError('The Canvas address belongs to a different installation. Use --start-fresh to switch schools.')
     timezone = input('Time zone (example America/Denver): ').strip()
     config = validate_config({'canvas_url': canvas_url, 'timezone': timezone})
     replace_private_file(folder / 'config.json', json.dumps(config, indent=2) + '\n')
@@ -285,17 +317,20 @@ def run_personal(folder):
     else:
         if token_path.exists():
             raise RuntimeError('A token file already exists without its configuration. See the README; it was not overwritten.')
-        if any((folder / name).exists() for name in ('parent.enc', 'snapshot.enc', 'encryption_key')):
+        if any((folder / name).exists() for name in ('parent.enc', 'snapshot.enc', 'encryption_key', 'canvas-account.json')):
             raise RuntimeError('Saved personal data exists without its configuration and token. See the README recovery steps; nothing was changed.')
         print('First-time local setup. This dashboard will only be reachable on this computer.')
         canvas_url = normalize_origin(input('Canvas address (example https://school.instructure.com): '))
         timezone = input('IANA time zone (example America/Denver): ').strip()
         config = validate_config({'canvas_url': canvas_url, 'timezone': timezone})
         token = prompt_secret('Canvas access token (input is hidden): ')
+        account = verify_account(config['canvas_url'], token)
         create_private_file(token_path, token)
         try:
+            create_private_file(folder / 'canvas-account.json', json.dumps(account))
             create_private_file(config_path, json.dumps(config, indent=2) + '\n')
         except BaseException:
+            (folder / 'canvas-account.json').unlink(missing_ok=True)
             token_path.unlink(missing_ok=True)
             raise
         finally:
@@ -315,6 +350,10 @@ def run_personal(folder):
     if not encryption_secret:
         raise ValueError('The encryption secret is empty. See the README recovery steps; nothing was changed.')
     verify_saved_data(folder, encryption_secret)
+    binding = read_account(folder)
+    account = verify_account(config['canvas_url'], token_path.read_text(encoding='utf-8').strip(), binding)
+    if account != binding:
+        replace_private_file(folder / 'canvas-account.json', json.dumps(account))
     if not (folder / 'parent.enc').exists():
         print('Choose a four-character dashboard PIN for hiding assignments.')
         result = subprocess.run([sys.executable, str(ROOT / 'server.py'), '--set-parent-password'], env=env)

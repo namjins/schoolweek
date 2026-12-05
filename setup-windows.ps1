@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 if (Test-Path '.env') { throw 'An .env file already exists. Setup will not replace it; see README.md.' }
-foreach ($name in @('SCHOOLWEEK_CANVAS_URL','SCHOOLWEEK_LAN_IP','SCHOOLWEEK_TIMEZONE','SCHOOLWEEK_PORT','SCHOOLWEEK_SECRET_PATH')) {
+foreach ($name in @('SCHOOLWEEK_CANVAS_URL','SCHOOLWEEK_LAN_IP','SCHOOLWEEK_TIMEZONE','SCHOOLWEEK_PORT','SCHOOLWEEK_SECRET_PATH','COMPOSE_FILE','COMPOSE_PROJECT_NAME','COMPOSE_ENV_FILES','COMPOSE_DISABLE_ENV_FILE')) {
     if ([Environment]::GetEnvironmentVariable($name)) { throw "Remove the $name environment variable before guided setup; it would override your answers." }
 }
 & docker compose version | Out-Null
@@ -21,20 +21,23 @@ $octets = $ip.GetAddressBytes()
 if (-not ($octets[0] -eq 10 -or ($octets[0] -eq 172 -and $octets[1] -ge 16 -and $octets[1] -le 31) -or ($octets[0] -eq 192 -and $octets[1] -eq 168))) { throw 'Enter a private local IPv4 address (10.x, 172.16–31.x, or 192.168.x).' }
 $zone = Read-Host 'IANA time zone (example: America/Denver or America/New_York)'
 if ($zone -notmatch '^[A-Za-z0-9_+/-]+$' -or $zone.StartsWith('/') -or $zone.Contains('..')) { throw 'Enter a time zone such as America/Denver.' }
-$secretDir = Join-Path $HOME '.config\schoolweek'
+& docker run --rm python:3.13-slim python -c "import sys; from zoneinfo import ZoneInfo; ZoneInfo(sys.argv[1])" $zone
+if ($LASTEXITCODE -ne 0) { throw 'Could not verify the time zone in Docker. Check the IANA name and try again.' }
+$installationId = [Guid]::NewGuid().ToString('N')
+$secretDir = Join-Path $HOME ('.config\schoolweek\install.' + $installationId)
 $secretFile = Join-Path $secretDir 'canvas_token'
 $pathForCompose = $secretFile.Replace('\', '/')
 if ($pathForCompose.Contains("'") -or $pathForCompose.Contains("`n") -or $pathForCompose.Contains("`r")) { throw 'Your home folder path contains an unsupported character. See README.md.' }
-if (Test-Path $secretFile) {
-    if ((Read-Host "A token file already exists. Does it belong to ${canvasUrl}? Type YES to reuse it") -cne 'YES') { throw 'Setup cancelled; the token was not changed.' }
-} else {
-    & (Join-Path $PSScriptRoot 'setup-token-windows.ps1')
-}
+& (Join-Path $PSScriptRoot 'setup-token-windows.ps1') -SecretPath $secretFile
 
-$config = "SCHOOLWEEK_CANVAS_URL=$canvasUrl`nSCHOOLWEEK_LAN_IP=$ipText`nSCHOOLWEEK_TIMEZONE=$zone`nSCHOOLWEEK_SECRET_PATH='$pathForCompose'`n"
+$config = "COMPOSE_PROJECT_NAME=schoolweek-$installationId`nSCHOOLWEEK_CANVAS_URL=$canvasUrl`nSCHOOLWEEK_LAN_IP=$ipText`nSCHOOLWEEK_TIMEZONE=$zone`nSCHOOLWEEK_SECRET_PATH='$pathForCompose'`n"
 [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot '.env'), $config, (New-Object System.Text.UTF8Encoding($false)))
 Write-Host 'Building and starting the dashboard. This may take a few minutes.'
-& docker compose up --build -d
+& docker compose build dashboard
+if ($LASTEXITCODE -ne 0) { throw 'Docker could not build the dashboard. See README.md for troubleshooting.' }
+& docker compose run --rm --no-deps dashboard python /app/server.py --bind-canvas-origin $canvasUrl
+if ($LASTEXITCODE -ne 0) { throw 'The Canvas address could not be confirmed. See README.md for troubleshooting.' }
+& docker compose up -d
 if ($LASTEXITCODE -ne 0) { throw 'Docker could not start the dashboard. See README.md for troubleshooting.' }
 Write-Host 'Choose a four-character dashboard PIN for hiding assignments.'
 & docker compose exec dashboard python /app/server.py --set-parent-password
