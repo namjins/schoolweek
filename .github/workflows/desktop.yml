@@ -1,0 +1,35 @@
+name: Build desktop apps
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            icon: assets/schoolweek.ico
+          - os: macos-14
+            icon: assets/schoolweek.icns
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt pyinstaller
+      - run: python -m unittest discover -s tests -p 'test_wizard.py'
+      - run: python -m PyInstaller --noconfirm --windowed --name Schoolweek --icon "${{ matrix.icon }}" --add-data "static:static" --add-data "run-local.py:." --hidden-import server --collect-all tzdata schoolweek_app.py
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path dist/Schoolweek -DestinationPath Schoolweek-Windows.zip
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        run: ditto -c -k --sequesterRsrc --keepParent dist/Schoolweek.app Schoolweek-${{ matrix.os }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Schoolweek-${{ matrix.os }}
+          path: Schoolweek-*.zip

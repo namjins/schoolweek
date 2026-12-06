@@ -296,11 +296,11 @@ def main():
         return run_personal(folder)
 
 
-def run_personal(folder):
+def run_personal(folder, wizard=None):
     config_path = folder / 'config.json'
     token_path = folder / 'canvas_token'
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if len(sys.argv) > 1:
+    if wizard is None and len(sys.argv) > 1:
         actions = {'--replace-token': replace_token, '--restore-token': restore_token, '--restore-key': restore_key, '--recover-config': recover_config, '--set-aside-cache': set_aside_cache, '--start-fresh': start_fresh}
         if len(sys.argv) != 2 or sys.argv[1] not in actions:
             raise ValueError('See the README for personal replacement and recovery options.')
@@ -320,10 +320,12 @@ def run_personal(folder):
         if any((folder / name).exists() for name in ('parent.enc', 'snapshot.enc', 'encryption_key', 'canvas-account.json')):
             raise RuntimeError('Saved personal data exists without its configuration and token. See the README recovery steps; nothing was changed.')
         print('First-time local setup. This dashboard will only be reachable on this computer.')
-        canvas_url = normalize_origin(input('Canvas address (example https://school.instructure.com): '))
-        timezone = input('IANA time zone (example America/Denver): ').strip()
+        canvas_url = normalize_origin(wizard['canvas_url'] if wizard else input('Canvas address (example https://school.instructure.com): '))
+        timezone = (wizard['timezone'] if wizard else input('IANA time zone (example America/Denver): ')).strip()
         config = validate_config({'canvas_url': canvas_url, 'timezone': timezone})
-        token = prompt_secret('Canvas access token (input is hidden): ')
+        token = wizard['token'].strip() if wizard else prompt_secret('Canvas access token (input is hidden): ')
+        if not token or len(token) > 4096 or '\n' in token or '\r' in token:
+            raise ValueError('Invalid Canvas token.')
         account = verify_account(config['canvas_url'], token)
         create_private_file(token_path, token)
         try:
@@ -354,6 +356,25 @@ def run_personal(folder):
     account = verify_account(config['canvas_url'], token_path.read_text(encoding='utf-8').strip(), binding)
     if account != binding:
         replace_private_file(folder / 'canvas-account.json', json.dumps(account))
+    if wizard is not None:
+        os.environ.update(env)
+        if 'SCHOOLWEEK_ENCRYPTION_KEY_FILE' not in env:
+            os.environ.pop('SCHOOLWEEK_ENCRYPTION_KEY_FILE', None)
+        import server
+        if not (folder / 'parent.enc').exists():
+            if len(wizard.get('pin', '')) != 4:
+                raise ValueError('PIN must be exactly 4 characters.')
+            original_input = server.hidden_input
+            try:
+                server.hidden_input = lambda prompt: wizard['pin']
+                server.setup_parent_password()
+            finally:
+                server.hidden_input = original_input
+        wizard.pop('token', None)
+        wizard.pop('pin', None)
+        wizard.pop('confirm', None)
+        wizard['serve']()
+        return 0
     if not (folder / 'parent.enc').exists():
         print('Choose a four-character dashboard PIN for hiding assignments.')
         result = subprocess.run([sys.executable, str(ROOT / 'server.py'), '--set-parent-password'], env=env)

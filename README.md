@@ -12,6 +12,18 @@ A **terminal** is a window where you enter instructions for your computer. The s
 
 **Release status:** This version is being prepared for release. Student-account support, Windows setup, and Chromebook hosting still need testing on real devices and with real school accounts. The existing Mac observer setup has been used successfully. Each school's Canvas settings and permissions can differ.
 
+## Windows and Mac desktop app
+
+The desktop app guides you through personal, local-only setup. You do not need Git, Python, or Docker. Your school must allow Canvas access tokens; read the Canvas policy and privacy notes below before using or sharing Schoolweek.
+
+1. Open the repository's [Releases page](https://github.com/namjins/schoolweek/releases) and download the Windows ZIP or the Mac `macos-14` ZIP for Apple silicon. Intel Macs are not supported by the desktop app for now. These downloads appear after a release is built.
+2. Extract the ZIP. On Windows, open the extracted Schoolweek folder and double-click **Schoolweek.exe**. On a Mac, move **Schoolweek.app** to Applications and open it.
+3. Follow the window to enter your school's Canvas address, time zone, access token, and a four-character PIN. On a Mac, screen-reader users can choose **Setup → Accessible setup** in the menu bar for native dialogs. Keep the Schoolweek window open while using the dashboard; close it to stop. Open the app again whenever you need it.
+
+The builds are currently unsigned and have not yet been tested on clean Windows and Mac computers. Windows SmartScreen or macOS Gatekeeper may block or warn about them; follow your organization's device policies. The app uses the personal data folder described below. Existing personal installations can be opened by the app, and their saved data is not replaced. For token replacement or recovery, use the personal recovery instructions below for now.
+
+Maintainers can run **Build desktop apps** in GitHub Actions or push a `v` tag to produce downloadable workflow artifacts. After testing both builds on real devices, create a GitHub release separately and attach the tested ZIPs.
+
 ## Try the demo first
 
 Download and extract the project, open its **static** folder, and double-click **index.html** to open it in a browser. The dashboard is designed to start with sample students and assignments; no Canvas account, Python, Docker, or internet connection is needed. You can explore the filters, class list, selection, and print checklist. Canvas contact links and hiding are disabled in the demo. Closing the page discards the sample selections. To use real information, follow one of the setup options below. Direct-file demo use still needs testing in representative browsers.
@@ -23,7 +35,7 @@ Download and extract the project, open its **static** folder, and double-click *
 - The web address your school uses for Canvas, for example `https://school.instructure.com`. Use the address of your own school, not the example.
 - A student Canvas account, or a parent's Canvas **observer account** linked to the students you want to see. An observer account is a parent account that can view a student's Canvas courses. If you cannot see your student in Canvas itself, ask the school how to link the accounts first. The school must allow the account to create a token and access Canvas through other programs. School-issued or managed devices and accounts may have extra restrictions.
 - For Docker household sharing, your computer's **local IPv4 address**, for example `192.168.1.10`. On a Mac, look in **System Settings → Network → your connected network**. On Windows, open PowerShell, run `ipconfig`, and look for **IPv4 Address** under the active Wi-Fi or Ethernet adapter. On Linux, check your network settings or run `hostname -I`. Choose a private address beginning with `192.168.`, `10.`, or `172.16.` through `172.31.`; do not use `127.0.0.1`.
-- Your time zone in the form `Region/City`, such as `America/New_York`, `America/Chicago`, `America/Denver`, `America/Los_Angeles`, or `Europe/London`. The setup calls this an “IANA time zone.” Use the city that represents your time zone, even if you live in a different city. Scheduled refreshes use this setting, including daylight saving changes.
+- For terminal setup, your time zone in the form `Region/City`, such as `America/New_York`, `America/Chicago`, `America/Denver`, `America/Los_Angeles`, or `Europe/London`. The setup calls this an “IANA time zone.” Use the city that represents your time zone, even if you live in a different city. The desktop app offers a list of U.S. time zones instead. Scheduled refreshes use this setting, including daylight saving changes.
 
 ### Privacy and network access
 
