@@ -98,8 +98,28 @@ def create_tray(root, show, open_dashboard, quit_app, tray_lost):
     if sys.platform == 'darwin':
         from schoolweek_mac_menu import create_menu_bar_item
 
-        callbacks = tuple(lambda action=action: root.after_idle(action) for action in (show, open_dashboard, quit_app))
-        return create_menu_bar_item(ASSETS / 'schoolweek.png', callbacks)
+        actions = SimpleQueue()
+        callbacks = tuple(lambda action=action: actions.put(action) for action in (show, open_dashboard, quit_app))
+        remove = create_menu_bar_item(ASSETS / 'schoolweek.png', callbacks)
+        stopped = False
+
+        def dispatch():
+            if stopped:
+                return
+            root.after(100, dispatch)
+            try:
+                action = actions.get_nowait()
+            except Empty:
+                return
+            action()
+
+        def shutdown():
+            nonlocal stopped
+            stopped = True
+            remove()
+
+        root.after(100, dispatch)
+        return shutdown
 
     from ctypes import byref
     from infi.systray import traybar

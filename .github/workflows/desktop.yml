@@ -28,6 +28,7 @@ jobs:
         if: runner.os == 'macOS'
         run: python -m pip install pyobjc-framework-Cocoa
       - run: python -m unittest discover -s tests -p 'test_wizard.py'
+      - run: python -m unittest discover -s tests -p 'test_desktop.py'
       - run: >-
           python -m PyInstaller --noconfirm --windowed --name Schoolweek
           --icon "${{ matrix.icon }}" --add-data "assets/schoolweek.ico:assets"
@@ -66,12 +67,22 @@ jobs:
           ditto dist/Schoolweek.app pkg-root/Schoolweek.app
           uninstaller='pkg-root/Uninstall Schoolweek.app'
           osacompile -o "$uninstaller" packaging/macos-uninstall.applescript
+          /usr/libexec/PlistBuddy -c 'Add :CFBundleIdentifier string org.schoolweek.uninstall' "$uninstaller/Contents/Info.plist" || \
+            /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier org.schoolweek.uninstall' "$uninstaller/Contents/Info.plist"
           cp packaging/macos-uninstall-data.pl "$uninstaller/Contents/Resources/"
           codesign --force --sign - "$uninstaller"
           codesign --verify --strict "$uninstaller"
           pkgbuild --analyze --root pkg-root components.plist
-          /usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' components.plist
-          /usr/libexec/PlistBuddy -c 'Set :1:BundleIsRelocatable false' components.plist
+          python -c '
+          import plistlib
+          from pathlib import Path
+          path = Path("components.plist")
+          components = plistlib.loads(path.read_bytes())
+          assert {c["RootRelativeBundlePath"] for c in components} == {"Schoolweek.app", "Uninstall Schoolweek.app"}
+          for component in components:
+              component["BundleIsRelocatable"] = False
+          path.write_bytes(plistlib.dumps(components))
+          '
           pkgbuild --root pkg-root --component-plist components.plist --install-location /Applications \
             --identifier org.schoolweek.desktop --version "$version" Schoolweek-${{ matrix.os }}.pkg
       - name: Archive matching source
