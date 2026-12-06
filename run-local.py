@@ -251,11 +251,16 @@ def start_fresh(folder):
     if input('Type START FRESH to continue, or press Enter to cancel: ') != 'START FRESH':
         print('Cancelled. Nothing was changed.')
         return
+    backup = archive_personal_data(folder)
+    print(f'Old data saved in {backup}. Run the normal start command to set up again.')
+
+
+def archive_personal_data(folder):
     backup = folder.with_name(folder.name + '-backup-' + secrets.token_hex(6))
     if backup.exists():
         raise RuntimeError('Backup destination already exists. Nothing was changed; try again.')
     folder.rename(backup)
-    print(f'Old data saved in {backup}. Run the normal start command to set up again.')
+    return backup
 
 
 @contextmanager

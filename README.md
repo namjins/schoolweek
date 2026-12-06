@@ -16,13 +16,23 @@ A **terminal** is a window where you enter instructions for your computer. The s
 
 The desktop app guides you through personal, local-only setup. You do not need Git, Python, or Docker. Your school must allow Canvas access tokens; read the Canvas policy and privacy notes below before using or sharing Schoolweek.
 
-1. Open the repository's [Releases page](https://github.com/namjins/schoolweek/releases) and download the Windows ZIP or the Mac `macos-15` ZIP for Apple silicon. Intel Macs are not supported by the desktop app for now. These downloads appear after a release is built.
-2. Extract the ZIP. On Windows, open the extracted Schoolweek folder and double-click **Schoolweek.exe**. On a Mac, move **Schoolweek.app** to Applications and open it.
-3. Follow the window to enter your school's Canvas address, time zone, access token, and a four-character PIN. On a Mac, screen-reader users can choose **Setup → Accessible setup** in the menu bar for native dialogs. Keep the Schoolweek window open while using the dashboard; close it to stop. Open the app again whenever you need it.
+1. Open the repository's [Releases page](https://github.com/namjins/schoolweek/releases). On Windows, run **Schoolweek-Windows-Setup.exe**, then open Schoolweek from the Start menu. The installer puts the app in `%LOCALAPPDATA%\Programs\Schoolweek` by default. On an Apple silicon Mac, open **Schoolweek-macos-15.pkg**, then open Schoolweek from Applications. Intel Macs are not supported by the desktop app for now.
+2. Follow the window to enter your school's Canvas address, time zone, access token, and a four-character PIN. On a Mac, screen-reader users can choose **Setup → Accessible setup** in the menu bar for native dialogs.
+3. Select **Start Schoolweek**. The dashboard opens in your browser. In the Schoolweek window, **Minimize to tray** on Windows or **Minimize to menu bar** on Mac hides the window and keeps the dashboard running. Use the Schoolweek icon to reopen the dashboard, show the window, or quit. Closing the Schoolweek window stops the dashboard.
 
-The builds are currently unsigned and have not yet been tested on clean Windows and Mac computers. Windows SmartScreen or macOS Gatekeeper may block or warn about them; follow your organization's device policies. The app uses the personal data folder described below. Existing personal installations can be opened by the app, and their saved data is not replaced. For token replacement or recovery, use the personal recovery instructions below for now.
+The builds are currently unsigned and have not yet been tested on clean Windows and Mac computers. Windows SmartScreen or macOS Gatekeeper may block or warn about them. Follow your organization's device policies. The Windows and Mac ZIPs are also available. On Windows, extract the entire ZIP and keep `_internal` next to `Schoolweek.exe`. If either is missing, extract a fresh copy or use the installer. On Mac, extract the ZIP and move `Schoolweek.app` to Applications before opening it.
 
-Maintainers can run **Build desktop apps** in GitHub Actions or push a `v` tag to produce downloadable workflow artifacts. After testing both builds on real devices, create a GitHub release separately and attach the tested ZIPs.
+### Saved setup, reset, and sign-in
+
+Schoolweek keeps your personal data in `%LOCALAPPDATA%\Schoolweek` on Windows or `~/.config/schoolweek-local` on Mac. It reuses that folder whether you open the installed app, the ZIP build, or the personal Python launcher. The folder contains your school address and time zone, Canvas token, verified Canvas account record, encrypted PIN and hidden choices, and encrypted assignment cache. Keep the data folder and its backups private. For token replacement, see the personal recovery instructions below.
+
+To start from scratch, quit Schoolweek, open it again, and select **Reset setup…** before starting the dashboard. Confirm to move your old setup into a backup folder, then select **OK** to open a fresh setup window. Reinstalling the app or replacing its program files keeps your existing setup.
+
+To run in the background automatically, start the dashboard in the packaged app and select **Start minimized when I sign in**. On your next sign-in, Schoolweek starts in the Windows tray or Mac menu bar without opening a browser tab. Clear the checkbox before moving the app. On Windows, expand the hidden icons beside the clock if needed. Right-click the icon for its menu or double-click it to show Schoolweek. On Mac, click the menu bar icon to open its menu.
+
+On Windows, uninstall **Schoolweek** from **Settings → Apps → Installed apps**. On Mac, open **Uninstall Schoolweek** in Applications. The uninstaller quits Schoolweek first, including when it's minimized to the tray or menu bar, then removes the installed app and its sign-in entry. Choose to delete Canvas data if you also want to remove this user's saved setup, assignment cache, and any reset backups. To revoke a Canvas token, remove it separately in Canvas account settings.
+
+Maintainers can run **Build desktop apps** in GitHub Actions or push a `v` tag to produce installers and ZIPs. After testing both builds on real devices, create a GitHub release separately and attach the tested files.
 
 ## Try the demo first
 

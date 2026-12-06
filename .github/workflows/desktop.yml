@@ -21,15 +21,62 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt pyinstaller
+      - name: Install Windows tray support
+        if: runner.os == 'Windows'
+        run: python -m pip install infi.systray==0.1.12.1
+      - name: Install macOS menu bar support
+        if: runner.os == 'macOS'
+        run: python -m pip install pyobjc-framework-Cocoa
       - run: python -m unittest discover -s tests -p 'test_wizard.py'
-      - run: python -m PyInstaller --noconfirm --windowed --name Schoolweek --icon "${{ matrix.icon }}" --add-data "static:static" --add-data "run-local.py:." --hidden-import server --collect-all tzdata schoolweek_app.py
+      - run: >-
+          python -m PyInstaller --noconfirm --windowed --name Schoolweek
+          --icon "${{ matrix.icon }}" --add-data "assets/schoolweek.ico:assets"
+          --add-data "assets/schoolweek.png:assets" --osx-bundle-identifier org.schoolweek.desktop
+          --add-data "static:static" --add-data "run-local.py:."
+          --hidden-import server --collect-all tzdata schoolweek_app.py
       - name: Package Windows
         if: runner.os == 'Windows'
-        run: Compress-Archive -Path dist/Schoolweek -DestinationPath Schoolweek-Windows.zip
+        run: |
+          Compress-Archive -Path dist/Schoolweek -DestinationPath Schoolweek-Windows.zip
+          $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $compiler) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          }
+          $iscc = if ($compiler) { $compiler.Source } else { "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          $env:SCHOOLWEEK_ISCC = $iscc
+          python -m unittest discover -s tests -p 'test_windows_uninstall.py'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = '0.1.0'
+          if ($env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)([-+].*)?$') { $version = $Matches[1] }
+          & $iscc "/DAppVersion=$version" packaging/windows.iss
+          exit $LASTEXITCODE
       - name: Package macOS
         if: runner.os == 'macOS'
-        run: ditto -c -k --sequesterRsrc --keepParent dist/Schoolweek.app Schoolweek-${{ matrix.os }}.zip
+        run: |
+          python -m unittest discover -s tests -p 'test_macos_uninstall.py'
+          ditto -c -k --sequesterRsrc --keepParent dist/Schoolweek.app Schoolweek-${{ matrix.os }}.zip
+          version=0.1.0
+          if [[ $GITHUB_REF_NAME =~ ^v([0-9]+\.[0-9]+\.[0-9]+)([-+].*)?$ ]]; then
+            version=${BASH_REMATCH[1]}
+          fi
+          mkdir pkg-root
+          ditto dist/Schoolweek.app pkg-root/Schoolweek.app
+          uninstaller='pkg-root/Uninstall Schoolweek.app'
+          osacompile -o "$uninstaller" packaging/macos-uninstall.applescript
+          cp packaging/macos-uninstall-data.pl "$uninstaller/Contents/Resources/"
+          codesign --force --sign - "$uninstaller"
+          codesign --verify --strict "$uninstaller"
+          pkgbuild --analyze --root pkg-root components.plist
+          /usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' components.plist
+          /usr/libexec/PlistBuddy -c 'Set :1:BundleIsRelocatable false' components.plist
+          pkgbuild --root pkg-root --component-plist components.plist --install-location /Applications \
+            --identifier org.schoolweek.desktop --version "$version" Schoolweek-${{ matrix.os }}.pkg
       - uses: actions/upload-artifact@v4
         with:
           name: Schoolweek-${{ matrix.os }}
-          path: Schoolweek-*.zip
+          path: |
+            Schoolweek-*.zip
+            Schoolweek-*.pkg
+            Schoolweek-Windows-Setup.exe

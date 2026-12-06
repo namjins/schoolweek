@@ -5,6 +5,8 @@ Schoolweek is intended to be installed separately by each household, with one lo
 Before making the repository public:
 
 - Verify the personal non-Docker launcher, operating-system permissions, and local-only listening on real Windows, macOS, Linux, and Chromebook devices.
+- Install the Windows Setup EXE and macOS PKG on clean devices. Check that existing ZIP users keep their setup, upgrades restore missing program files, reset retains a private backup, sign-in starts minimized without opening a browser, and quitting stops the dashboard.
+- Verify both uninstallers quit Schoolweek when the window is open or minimized, remove the app and its sign-in entry, allow keeping or deleting the current user's Canvas setup, and leave unrelated data alone. On Mac, include the previous ZIP build and confirm that **Delete Canvas data** stops when the terminal launcher is still running. After closing the terminal launcher, retry and check that the data and reset backups are removed.
 - Verify the offline demo by opening `static/index.html` directly in representative browsers; local-file browser automation is restricted in this environment.
 - Verify the student-account path using an actual student account, including schools that restrict the observees endpoint, grading periods, and included assignment details. Synthetic tests do not establish real-school compatibility.
 - Test a clean setup, PIN creation, restart, token expiry, guided personal token replacement and recovery, local network access, and permissions on macOS, Windows, and Linux. Windows has not been verified on a real Windows system. Linux guided setup has been exercised in a container but not on a clean Linux machine; the personal Python mode and ChromeOS also need device testing.
