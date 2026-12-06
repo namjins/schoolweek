@@ -16,7 +16,7 @@ A **terminal** is a window where you enter instructions for your computer. The s
 
 The desktop app guides you through personal, local-only setup. You do not need Git, Python, or Docker. Your school must allow Canvas access tokens; read the Canvas policy and privacy notes below before using or sharing Schoolweek.
 
-1. Open the repository's [Releases page](https://github.com/namjins/schoolweek/releases) and download the Windows ZIP or the Mac `macos-14` ZIP for Apple silicon. Intel Macs are not supported by the desktop app for now. These downloads appear after a release is built.
+1. Open the repository's [Releases page](https://github.com/namjins/schoolweek/releases) and download the Windows ZIP or the Mac `macos-15` ZIP for Apple silicon. Intel Macs are not supported by the desktop app for now. These downloads appear after a release is built.
 2. Extract the ZIP. On Windows, open the extracted Schoolweek folder and double-click **Schoolweek.exe**. On a Mac, move **Schoolweek.app** to Applications and open it.
 3. Follow the window to enter your school's Canvas address, time zone, access token, and a four-character PIN. On a Mac, screen-reader users can choose **Setup → Accessible setup** in the menu bar for native dialogs. Keep the Schoolweek window open while using the dashboard; close it to stop. Open the app again whenever you need it.
 
