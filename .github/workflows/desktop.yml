@@ -33,6 +33,7 @@ jobs:
           --icon "${{ matrix.icon }}" --add-data "assets/schoolweek.ico:assets"
           --add-data "assets/schoolweek.png:assets" --osx-bundle-identifier org.schoolweek.desktop
           --add-data "static:static" --add-data "run-local.py:."
+          --add-data "LICENSE:." --add-data "NOTICE:."
           --hidden-import server --collect-all tzdata schoolweek_app.py
       - name: Package Windows
         if: runner.os == 'Windows'
@@ -73,6 +74,8 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Set :1:BundleIsRelocatable false' components.plist
           pkgbuild --root pkg-root --component-plist components.plist --install-location /Applications \
             --identifier org.schoolweek.desktop --version "$version" Schoolweek-${{ matrix.os }}.pkg
+      - name: Archive matching source
+        run: git archive --format=zip --prefix=schoolweek/ --output=Schoolweek-source.zip HEAD
       - uses: actions/upload-artifact@v4
         with:
           name: Schoolweek-${{ matrix.os }}

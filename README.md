@@ -32,7 +32,7 @@ To run in the background automatically, start the dashboard in the packaged app 
 
 On Windows, uninstall **Schoolweek** from **Settings → Apps → Installed apps**. On Mac, open **Uninstall Schoolweek** in Applications. The uninstaller quits Schoolweek first, including when it's minimized to the tray or menu bar, then removes the installed app and its sign-in entry. Choose to delete Canvas data if you also want to remove this user's saved setup, assignment cache, and any reset backups. To revoke a Canvas token, remove it separately in Canvas account settings.
 
-Maintainers can run **Build desktop apps** in GitHub Actions or push a `v` tag to produce installers and ZIPs. After testing both builds on real devices, create a GitHub release separately and attach the tested files.
+Maintainers can run **Build desktop apps** in GitHub Actions or push a `v` tag to produce installers, portable ZIPs, and a matching source archive. After testing both builds on real devices, create a GitHub release separately and attach the tested files and source archive.
 
 ## Try the demo first
 
@@ -260,4 +260,6 @@ Courses whose most recent returned assignment due date or grading-period end is 
 
 ## License
 
-[MIT](LICENSE). Schoolweek is an independent project and is not an Instructure product.
+Schoolweek is licensed under the [GNU General Public License version 3 only](LICENSE) (`GPL-3.0-only`). See the [copyright and prior license notice](NOTICE).
+
+Schoolweek is an independent project and is not an Instructure product.
